@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// core/main.js - the provider-agnostic agentic loop, UI and session state.
-// Drives any AI chat site through the ZSProvider interface (providers/*.js):
+// core/main.js - agentic loop, UI and session state for Gemini + VS Code MCP.
+// Drives Gemini through the ZSProvider interface (providers/gemini.js):
 // waits for the model's reply, parses snapgentV3 commands (ZSParse), asks the
-// background worker to execute them on the Roblox MCP bridge, and feeds the
+// background worker to execute them on the VS Code MCP bridge, and feeds the
 // result back. Camouflages the system prompt ("Starting Up") and tool JSON
 // behind animated chips, masks injected input, and exposes a Stop button.
 // The model ALWAYS receives an output.
@@ -25,11 +25,11 @@
   // signal alongside the necessarily-synthetic input events. This adds a
   // small randomized human-reaction-time delay before each send.
   // REVERT: flip HUMANIZE_SEND to false - single toggle, no other changes needed.
-  const HUMANIZE_SEND = false; // didn't prevent Arena's captcha (fires on turn 1 already) - revert
+  const HUMANIZE_SEND = false;
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
   function jitterBeforeSend() {
-    if (!HUMANIZE_SEND && P.id !== "deepseek") return Promise.resolve();
-    const [lo, hi] = P.id === "deepseek" ? [1500, 4000] : SEND_JITTER_MS;
+    if (!HUMANIZE_SEND) return Promise.resolve();
+    const [lo, hi] = SEND_JITTER_MS;
     return sleep(lo + Math.random() * (hi - lo));
   }
 
@@ -78,26 +78,9 @@
     }, EXPECT);
   }
 
-  // GitHub releases page - where users download the Bridge + start.bat.
+  // Upstream repository URL shown on the setup card (update if publishing your own fork releases).
   const GITHUB_URL = "https://github.com/herdodp/snapgent-connector";
-  // AI chat sites snapgentV3 works on. Keep in sync with manifest.json
-  // content_scripts and background.js PROVIDER_URLS when adding a provider.
-  const AI_SITES = [
-    { name: "DeepSeek", url: "https://chat.deepseek.com/" },
-    { name: "ChatGPT", url: "https://chatgpt.com/" },
-    { name: "Claude", url: "https://claude.ai/new" },
-    { name: "Gemini", url: "https://gemini.google.com/app" },
-    { name: "Kimi", url: "https://www.kimi.ai/" },
-    { name: "GLM", url: "https://chat.z.ai/" },
-    { name: "Qwen", url: "https://chat.qwen.ai/" },
-    { name: "Qwen Coder", url: "https://coder.qwen.ai/" },
-    { name: "Arena", url: "https://arena.ai/text/direct" },
-    { name: "Meta AI", url: "https://www.meta.ai/" },
-    { name: "Ptero", url: "https://ptero.pro/" },
-    { name: "Grok", url: "https://grok.com/" },
-    { name: "Mistral", url: "https://chat.mistral.ai/code" },
-  ];
-  const TARGET_STORAGE_KEY = "zsSelectedMcpTarget";
+  const selectedTargetId = "vscode";
   // Collapsed-status preference: the floating status card can be hidden, leaving
   // a small round blue button that brings it back. Persisted so a reload keeps
   // the user's choice instead of forcing the card back.
@@ -142,78 +125,6 @@
     backgroundSessions = on === true;
     try { chrome.storage.local.set({ [BACKGROUND_SESSIONS_KEY]: backgroundSessions }); } catch {}
     return backgroundSessions;
-  }
-
-  // Opt-in: execute a command block that turns up in an assistant reply while the
-  // loop is idle. Replies written from the ChatGPT mobile app arrive through the
-  // server-side conversation sync, so they never pass through the loop's "wait
-  // for the reply I just sent" path and used to be read as plain text.
-  const REMOTE_COMMANDS_KEY = "zsRemoteCommands";
-  let remoteCommands = false;
-  // Watchers that only need to work while the opt-in is on register here, so
-  // turning the toggle off also stops their timers instead of leaving a poll
-  // running for the life of the page.
-  const remoteCommandListeners = [];
-  function applyRemoteCommands(on) {
-    remoteCommands = on === true;
-    for (const fn of remoteCommandListeners) {
-      try { fn(remoteCommands); } catch (error) { console.warn("[snapgentV3] remote-command listener failed:", error); }
-    }
-    return remoteCommands;
-  }
-  try {
-    chrome.storage.local.get(REMOTE_COMMANDS_KEY, (result) => {
-      if (result && result[REMOTE_COMMANDS_KEY] === true) applyRemoteCommands(true);
-    });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load remote-command setting:", error);
-  }
-  function setRemoteCommands(on) {
-    const value = applyRemoteCommands(on);
-    try { chrome.storage.local.set({ [REMOTE_COMMANDS_KEY]: value }); } catch {}
-    return value;
-  }
-  let selectedTargetId = "none";
-  try {
-    chrome.storage.local.get(TARGET_STORAGE_KEY, (result) => {
-      const saved = result && result[TARGET_STORAGE_KEY];
-      if (typeof saved === "string" && saved) {
-        selectedTargetId = saved;
-        refreshActiveToolNames();
-        if (ui.setTarget) {
-          ui.setTarget(saved);
-          bg({ type: "status" }).then((status) => status && ui.setStatus(status));
-        }
-      }
-    });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load selected MCP target:", error);
-  }
-
-  // ── MCP enable/disable toggles ──────────────────────────────────────────
-  // Persisted map { serverId: boolean }. A server that was never toggled counts
-  // as enabled. Disabled servers are hidden from the target dropdown AND are
-  // filtered out of everything the AI reads (tool lists, list_mcp_servers,
-  // list_commands) so their tool schemas never cost tokens.
-  const MCP_ENABLED_KEY = "zsMcpEnabled";
-  let mcpEnabled = {};
-  try {
-    chrome.storage.local.get(MCP_ENABLED_KEY, (result) => {
-      const saved = result && result[MCP_ENABLED_KEY];
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-        mcpEnabled = saved;
-        if (typeof ui !== "undefined" && ui.setTarget) ui.setTarget(selectedTargetId);
-      }
-    });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load MCP toggles:", error);
-  }
-  function isMcpEnabled(id) {
-    return mcpEnabled[id] !== false;
-  }
-  function setMcpEnabled(id, on) {
-    mcpEnabled = { ...mcpEnabled, [id]: !!on };
-    try { chrome.storage.local.set({ [MCP_ENABLED_KEY]: mcpEnabled }); } catch {}
   }
 
   const A = {
@@ -496,7 +407,7 @@
   // Shared wording for the 2026-11 placeholder turn, used by both the Start flow
   // and agentLoop so the user sees one explanation, not two dialects.
   const FALLBACK_TURN_TEXT =
-    "ChatGPT returned an empty placeholder reply for this conversation - open a new chat and Start again.";
+    "Gemini returned an empty placeholder reply for this conversation - open a new chat and Start again.";
 
   async function waitForResponse(base) {
     const t0 = Date.now();
@@ -805,8 +716,7 @@
       // don't implement replyUnsettled (DeepSeek/Gemini/GLM/Kimi/Arena).
       const cmdShaped = P.replyUnsettled && (
         ZSParse.hasToolSignature(r) ||
-        (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r)) ||
-        (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
+        (/"(?:edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
           !/"command"\s*:/.test(r))
       );
       if (cmdShaped && P.replyUnsettled(d.item)) {
@@ -840,7 +750,7 @@
         // was truncated mid-stream → resume it rather than reporting bad JSON.
         if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
         // Only fire parse_error if explicit markers were present.
-        if (r.includes(ZSParse.START_M) || ZSParse.LUA_START_RE.test(r)) return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
+        if (r.includes(ZSParse.START_M)) return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
         // A command opener with no closer (a JSON object that never closed -
         // the model was halted mid-write and there is no Continue affordance):
         // ask the model to rewrite it instead of silently ending the turn.
@@ -876,33 +786,12 @@
           return { kind: "parse_error", reason: "malformed", raw: r, item: d.item };
         }
       }
-      // The model answered in its OWN native tool-call markup instead of a
-      // snapgentV3 command - DeepSeek's DSML invoke/parameter tags (reported by
-      // users, 2026-08; DeepSeek is the only provider seen doing it). It carries
-      // no "command"/"tool" key and no ###...### markers, so hasToolSignature is
-      // false and every guard below misses it too: the turn finalized as a
-      // plain-text answer, the tool never ran, and the loop ended on a dead agent.
-      // Checked FIRST among the fallthrough guards because the marker is
-      // unambiguous - unlike the guards below it needs no known-tool gate, which
-      // matters because the degenerate form seen in the wild carries no tool name
-      // at all (a bare tool_calls opener followed by prose).
-      if (ZSParse.DSML_RE.test(r)) {
-        diag("cmd.dsml", { len: r.length });
-        return { kind: "parse_error", reason: "dsml", raw: r, item: d.item };
-      }
-      // Malformed execute_luau: the model wrote the ###END_LUA### closer but
-      // FORGOT the ###LUA### opener, so hasToolSignature missed it and the block
-      // never ran (seen on Gemini). Don't silently treat it as a final answer -
-      // nudge a rewrite instead of leaving the user stuck on a dead turn.
-      if (ZSParse.LUA_END_RE.test(r) && !ZSParse.LUA_START_RE.test(r) && !r.includes(ZSParse.START_M)) {
-        return { kind: "parse_error", reason: "luaOpener", raw: r, item: d.item };
-      }
       // Malformed command: the model emitted a tool's RAW ARGUMENTS as a bare JSON
-      // object (e.g. {"datamodel_type":...,"edits":[...],"file_path":...}) instead of
+      // object (e.g. {"edits":[...],"file_path":...}) instead of
       // the required {"command":...,"params":...} envelope - it treated the tool as a
       // real callable function (seen on Gemini). Those argument keys never appear in a
       // normal prose answer, so nudge a rewrite rather than ending the turn silently.
-      if (/"(?:datamodel_type|edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
+      if (/"(?:edits|old_string|new_string|file_path|target_file)"\s*:/.test(r) &&
           !/"command"\s*:/.test(r)) {
         return { kind: "parse_error", reason: "envelope", raw: r, item: d.item };
       }
@@ -1043,8 +932,7 @@
   const TOOLS_TTL_MS = 30000;
 
   function activeTools() {
-    if (selectedTargetId === "none" || !isMcpEnabled(selectedTargetId)) return [];
-    return A.toolList.filter((tool) => (tool.server || "roblox") === selectedTargetId);
+    return A.toolList.filter((tool) => !tool.server || tool.server === "vscode");
   }
 
   function refreshActiveToolNames() {
@@ -1052,18 +940,7 @@
   }
 
   // Refresh the tool catalogue - but never pay for it twice in a row.
-  //
-  // DEGRADED MODE (Roblox Studio closed, running on an addon server like Blender)
-  // is where this used to hurt: a list_tools whose Roblox half is dead blocks the
-  // bridge until it gives up, and the extension waited the FULL background timeout
-  // for it. The boot sequence calls this three times in a row - startSession(),
-  // then the model's list_commands, then list_mcp_servers - so the user watched
-  // ~a minute of dead air with the model's reply already finished on screen
-  // ("the first commands take forever even though the model clearly stopped
-  // writing"). A short TTL collapses those three calls into one, and the caller
-  // keeps the catalogue it already has instead of stalling for a fresh one.
   async function ensureTools(force) {
-    if (selectedTargetId === "none") return [];
     if (!force && A.toolList.length && Date.now() - A.toolsAt < TOOLS_TTL_MS) {
       diag("tools.cached", { age: Date.now() - A.toolsAt, n: A.toolList.length });
       return A.toolList;
@@ -1088,9 +965,6 @@
     // turn is a legitimate repeat and must run for real.
     const turnKeyForCache = typeof turn === "string" && turn ? turn : undefined;
     if (!name) return ZS.FEEDBACK.parseError("malformed");
-    if (selectedTargetId === "none") {
-      return `ERROR: no MCP target is selected, so '${name}' was not run. Do NOT retry. Ask the user to select an MCP target in the snapgentV3 bar first.`;
-    }
     // SCROLL-AWAY RULE (final choke point): while the user is scrolling up
     // through history nothing is executed - but the command is HELD, not
     // cancelled. It used to return "skipped: conversation scrolled up", which
@@ -1167,85 +1041,38 @@
     const bareName = bareToolName(name);
     if (isBlockedTool(name)) {
       if (VISION_TOOLS.has(bareName)) {
-        return `ERROR: '${bareName}' is unavailable here - this assistant cannot see images. Do NOT call it again. Inspect the place programmatically instead (e.g. inspect_instance, get_studio_state, search_game_tree, script_read).`;
+        return `ERROR: '${bareName}' is unavailable here - this assistant cannot see images. Do NOT call it again.`;
       }
-      return `ERROR: the '${bareName}' command timed out and is unavailable in this environment. Do NOT call it again - complete the task yourself using the other commands (execute_luau, multi_edit, etc.).`;
+      return `ERROR: the '${bareName}' command is unavailable in this environment. Do NOT call it again - complete the task yourself using the other VS Code commands.`;
     }
-    // Virtual command: list the MCP server(s) snapgentV3 is currently connected
-    // to, with each one's REAL per-server health (from the bridge, never the
-    // merged tool count - a dead server must not borrow another's numbers).
+    // Virtual command: list the VS Code MCP server health from the bridge.
     if (name === "list_mcp_servers") {
       await ensureTools();
-      // Isolation: the AI only ever sees the server selected in the dropdown (and only
-      // if its toggle is on). Other servers, enabled or not, are invisible to it.
-      const servers = ((A.bridge && A.bridge.servers) || [])
-        .filter((sv) => sv.id === selectedTargetId && isMcpEnabled(sv.id));
+      const servers = ((A.bridge && A.bridge.servers) || []).filter((sv) => sv.id === "vscode");
       const lines = servers.length
-        ? servers.map((sv) => {
-            const label = sv.id === "vscode"
-              ? "VS Code"
-              : sv.id === "roblox" ? "Roblox Studio" : `${sv.id} (addon)`;
-            return `- ${sv.id}: ${label} - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`;
-          })
+        ? servers.map((sv) => `- ${sv.id}: VS Code - ${sv.alive ? `${sv.tools || 0} commands available` : "offline (no tools)"}`)
         : ["- vscode: VS Code - unknown (bridge did not report server health)"];
       return (
         `Output of 'list_mcp_servers':\n` +
         `Connected MCP servers (${lines.length}):\n${lines.join("\n")}\n` +
-        `Use list_commands with a "server" param (one of the ids above) to see that server's exact commands. Without "server", list_commands defaults to "${selectedTargetId}".`
+        `Use list_commands to see the exact VS Code commands.`
       );
     }
-    // Virtual command: list available commands with full details. Defaults to
-    // the primary Roblox server - a DIFFERENT server's tools only ever show up
-    // if the model explicitly asks via {"server": "<id>"} (see list_mcp_servers).
+    // Virtual command: list available VS Code commands with full details.
     if (name === "list_commands" || name === "list_tools") {
       await ensureTools();
-      const target = (selectedTargetId || "vscode").trim();
       const asked = typeof args.server === "string" ? args.server.trim() : "";
-      // Isolation: only the server selected in the dropdown can be listed. A request
-      // for any other server gets a generic refusal that does not reveal whether that
-      // server exists, is connected, or is toggled on.
-      if (asked && asked !== target) {
-        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only the selected target "${target}" can be used in this session. Do NOT try other servers; ask the user to switch the target in the snapgentV3 selector if needed.`;
+      if (asked && asked !== "vscode") {
+        return `Output of '${name}':\nERROR: server "${asked}" is not available. Only "vscode" is supported in this session.`;
       }
-      const requested = target;
-      if (!isMcpEnabled(requested)) {
-        return `Output of '${name}':\nERROR: MCP server "${requested}" is disabled by the user. Do NOT use it. Tell the user to enable it in the MCP settings if it is needed.`;
-      }
-      // The MCP proxy keeps advertising Roblox's catalogue even with no Studio
-      // attached, so list_commands would hand back the full command list and read
-      // as "Roblox is fine" - then every command silently fails. When Roblox is
-      // actually unusable, short-circuit the DEFAULT (roblox) listing into a plain
-      // "Roblox is down" note that points the model at the other server(s), so it
-      // can keep working in degraded mode instead of firing dead Roblox commands.
-      if (requested === "roblox") {
-        const s = A.bridge || {};
-        const srv = s.servers || [];
-        const rbx = srv.find((x) => x.id === "roblox");
-        const rbxAlive = rbx ? !!rbx.alive : (!!s.mcpAlive || srv.some((x) => x.alive));
-        const rbxUsable = !!s.connected && rbxAlive && s.studio !== false;
-        if (!rbxUsable) {
-          // Isolation: never reveal other servers here.
-          const otherStr = "Do NOT try other servers; wait for the user to fix the target or switch it in the snapgentV3 selector.";
-          return `Output of '${name}':\nRoblox Studio is currently OFFLINE (closed, no place open, or its MCP server disabled), so its commands cannot run. This is an environment problem on the user's machine, not your mistake. Tell the user in one short sentence to open their place in Roblox Studio and enable its MCP server. ${otherStr}`;
-        }
-      }
-      const known = new Set(A.toolList.map((t) => t.server).filter(Boolean));
-      // Tools from a bridge that doesn't tag "server" yet (old version) have no
-      // .server field at all - treat those as the primary server rather than
-      // hiding everything.
-      const scoped = A.toolList.filter((t) => (t.server || "roblox") === requested);
-      if (!A.toolList.length) return `Output of '${name}':\nNo commands available - the bridge or selected MCP server may be offline.`;
+      const scoped = activeTools();
+      if (!A.toolList.length) return `Output of '${name}':\nNo commands available - the bridge or VS Code MCP server may be offline.`;
       if (!scoped.length) {
-        return `Output of '${name}':\nERROR: the selected server "${requested}" has no commands available (it may be offline). Do NOT try other servers; tell the user to check the target in the snapgentV3 selector.`;
+        return `Output of '${name}':\nERROR: VS Code has no commands available (open a folder in VS Code).`;
       }
       const lines = scoped.map((t) => {
         const props = (t.inputSchema && t.inputSchema.properties) || {};
         const req = new Set((t.inputSchema && t.inputSchema.required) || []);
-        // Two buckets: simple scalar params get packed onto ONE compact line;
-        // params that need real explanation (array-of-object shape, or a long
-        // description) keep their own line so nothing structurally important
-        // gets flattened away (that per-item shape is what fixed "Unknown …
-        // action: nil" bugs on user_keyboard_input/user_mouse_input).
         const compact = [];
         const detailed = [];
         for (const [k, v] of Object.entries(props)) {
@@ -1267,112 +1094,34 @@
           }
         }
         const paramLines = [compact.length ? `    ${compact.join(", ")}` : "", ...detailed].filter(Boolean).join("\n");
-        // Tested usage note for the error-prone commands - kept full-length
-        // (these are validated fixes for real bugs, not filler).
-        const note = ZS.TOOL_NOTES[bareToolName(t.name)];
-        const noteStr = note ? `\n    ⚠ ${note}` : "";
-        return `${t.name}: ${(t.description || "").split("\n")[0]}${paramLines ? "\n" + paramLines : ""}${noteStr}`;
+        return `${t.name}: ${(t.description || "").split("\n")[0]}${paramLines ? "\n" + paramLines : ""}`;
       });
-      return `Output of '${name}':\n${requested} commands (${scoped.length}):\n\n${lines.join("\n\n")}`;
+      return `Output of '${name}':\nvscode commands (${scoped.length}):\n\n${lines.join("\n\n")}`;
     }
-    // Isolation: execution is hard-limited to the server selected in the dropdown.
-    // 1) the selected target must be toggled on,
-    // 2) an explicit "server/tool" prefix may only name the selected target,
-    // 3) the tool must exist in the selected server's own catalogue (never skipped,
-    //    even when that catalogue is empty).
-    // The name sent to the bridge is NOT rewritten: the bridge only knows a "server/"
-    // prefix for tools whose names collide across servers.
-    if (!isMcpEnabled(selectedTargetId)) {
-      return `ERROR: the selected MCP server "${selectedTargetId}" is disabled by the user, so '${name}' was not run. Do NOT retry. Tell the user to enable it in the MCP settings.`;
-    }
-    if (name.includes("/") && name.split("/")[0] !== selectedTargetId) {
-      return `ERROR: '${name}' was not run. Only the selected target "${selectedTargetId}" can be used in this session. Use plain command names from list_commands.`;
+    if (name.includes("/") && name.split("/")[0] !== "vscode") {
+      return `ERROR: '${name}' was not run. Only VS Code commands can be used in this session. Use plain command names from list_commands.`;
     }
     if (!A.toolNames.size) await ensureTools();
     if (!knownTool(name)) {
       return ZS.FEEDBACK.unknownTool(name, [...A.toolNames]);
     }
-    // The Roblox MCP REQUIRES datamodel_type on execute_luau (enum Edit/Client/
-    // Server). The ###LUA### parser already fills it in, but the model may also
-    // write the JSON form without it - default to "Edit" so the call never
-    // soft-fails with "datamodel_type is required".
-    if (bareName === "execute_luau" && !args.datamodel_type) args.datamodel_type = "Edit";
-    // The player-input tools only run against the Client datamodel (play mode) and
-    // "Client" is the sole allowed value, so default it when the model omits it -
-    // it can only be right. (It still needs the game RUNNING; that's documented.)
-    if ((bareName === "user_keyboard_input" || bareName === "user_mouse_input") && !args.datamodel_type)
-      args.datamodel_type = "Client";
-    const timeout = name === "execute_luau" ? 20000 : 120000;
+    const timeout = 120000;
     // Hard watchdog: even if the background worker never answers, the loop
     // gets a definitive result and continues.
     const hardCap = new Promise((res) =>
       setTimeout(() => res({ ok: false, kind: "timeout", error: "no response from the extension worker" }), timeout + 30000));
-    // Stop watcher: a blocking tool (e.g. wait_job_finished) would otherwise keep
-    // the loop awaiting the bridge for up to minutes, leaving the input locked and
-    // the Stop button stuck. When the user halts (A.stop), abandon the wait within
-    // ~150ms so the loop breaks and its finally unlocks everything. The in-flight
-    // bridge call may still finish in the background; its result is just ignored.
+    // Stop watcher: a blocking tool would otherwise keep the loop awaiting
+    // the bridge for up to minutes, leaving the input locked and the Stop button stuck.
     let stopTimer;
     const stopWatch = new Promise((res) => {
       stopTimer = setInterval(() => { if (A.stop) res({ ok: false, kind: "stopped" }); }, 150);
     });
-    // Publish "still loading" frames while the bridge works. A long tool (a package
-    // build, a big search) used to be completely invisible until it finished; now
-    // `GET http://127.0.0.1:<PORT+1>/events` on the bridge streams these so the run
-    // is observable while it happens. Advisory only: never awaited, never fatal.
-    const callId = `tool-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const loadingAt = Date.now();
-    const loadingTick = setInterval(() => {
-      bg({
-        type: "stream",
-        // tok = the streamed command's token estimate so the bridge live view can
-        // show "how much the model wrote" while the tool itself is still running.
-        frame: { phase: "tool_loading", tool: name, id: callId, ms: Date.now() - loadingAt, tok: A.genTok || 0 },
-      }).catch(() => {});
-    }, 1000);
-    bg({ type: "stream", frame: { phase: "tool_start", tool: name, id: callId, tok: A.genTok || 0 } }).catch(() => {});
     let r = await Promise.race([bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId, turn: turnKeyForCache }), hardCap, stopWatch]);
-    clearInterval(loadingTick);
     clearInterval(stopTimer);
-    bg({
-      type: "stream",
-      frame: {
-        phase: "tool_end", tool: name, id: callId, ms: Date.now() - loadingAt,
-        ok: !!r && r.ok !== false,
-        // Result size + token estimate, so the bridge view answers "how many
-        // tokens did this call get" without reading the tool output.
-        chars: (r && r.text ? r.text.length : 0),
-        tok: Math.floor((r && r.text ? r.text.length : 0) / 4),
-        tokIn: A.genTok || 0,
-      },
-    }).catch(() => {});
     if (r && r.kind === "stopped") return "(stopped by user)";
     if (!r) return ZS.FEEDBACK.bridgeOffline;
-    // The MCP server answers SUCCESSFULLY (ok:true) when no Studio is attached
-    // (Studio closed / no place / MCP option disabled) - with an explanatory
-    // text instead of a result. Surface it as a proper environment ERROR so the
-    // model stops and tells the user, instead of treating it as tool output.
-    if (r.ok && selectedTargetId === "roblox" && /Unable to find an active Studio instance|previously active Studio has disconnected/i.test(r.text || "")) {
-      ui.banner("warn", "Studio offline",
-        "Open a place, enable MCP.");
-      return ZS.FEEDBACK.studioOffline;
-    }
-    // The Roblox MCP reports missing/invalid required parameters as a SUCCESS
-    // whose text is just the complaint (e.g. "datamodel_type is required").
-    // Re-shape those into a real ERROR so the model corrects the call instead
-    // of misreading it as tool output.
     if (r.ok && r.text && /^[\w .'"-]{0,60}\bis (required|not available|invalid)\b[\w .'"-]{0,80}$/i.test(r.text.trim())) {
       return `ERROR calling '${name}': ${r.text.trim()}.\nA required or invalid parameter - check the command's parameters with list_commands, fix the call and retry.`;
-    }
-    // The Roblox MCP also reports Luau PARSE/RUNTIME errors as a SUCCESS whose
-    // text is the executor's own stack trace ("…ExecuteLuauTool:139: …
-    // CommandExecution:54: <real error>" - validated live). Genuine script
-    // output never contains those internal paths. Re-shape into a real ERROR so
-    // the model gets the fix-it hints below and the chip settles red, not ✓
-    // green - and strip the internal frames so only the useful part remains.
-    if (r.ok && bareName === "execute_luau" && r.text &&
-        /\b(?:ExecuteLuauTool|CommandExecution):\d+:/.test(r.text)) {
-      r = { ok: false, error: r.text.replace(/^(?:\S*(?:ExecuteLuauTool|CommandExecution):\d+:\s*)+/, "").trim() || r.text };
     }
     if (r.ok) {
       if (r.images && r.images.length && !P.supportsVision) {
@@ -1465,39 +1214,13 @@
       }
     }
     if (r.kind === "timeout") {
-      return `ERROR: tool '${name}' timed out after ${name === "execute_luau" ? 20 : 120}s.\n${r.error}\nTry a shorter/simpler call or check that the selected target app is open and responsive.`;
-    }
-    if (name === "execute_luau") {
-      const err = r.error || "";
-      // "Failed to parse command code" is StudioMCP's GENERIC parse rejection: an
-      // empty/mis-marked block is only ONE of its causes. The others are ordinary
-      // Luau syntax errors and - seen live on Meta AI 2026-08-13 - code that is
-      // syntactically fine but too big for the parser: a `return 1+1+1+…` chain
-      // ran at ~500 terms (1006 chars) and was rejected at ~1000 (2006 chars).
-      // Telling the model its block was empty when we DID send it a full code
-      // string sends it to fix something that isn't broken; it retries the same
-      // payload and fails again (the reported spam of parse errors). Only give the
-      // marker advice when the code we actually sent really was empty.
-      const luaCode = args.code || "";
-      const hint = err.includes("Failed to parse command code")
-        ? !luaCode.trim()
-          ? "Your code block was empty or the marker was wrong. Use exactly ###LUA### (three hashes) - never ###LUA---. The code must be between ###LUA### and ###END_LUA###."
-          : `Roblox refused to PARSE the code (${luaCode.length} chars sent, so it was not empty). Either the Luau syntax is invalid, or the code is too large/complex for the parser - a single huge expression or a very long script can be rejected outright. Check the syntax first; if it looks correct, split the work into several smaller calls.`
-        : err.includes("attempt to") || err.includes("nil value")
-          ? "Lua runtime error. Check that the API you are calling exists (use game:GetService() to access services). Make sure you use 'return' to output values, not 'print()'."
-          : "Check your Lua syntax, make sure you use 'return' to output values (not 'print()'), and that all APIs you call exist in the current Roblox Studio context.";
-      return `ERROR in execute_luau: ${err}\n\n${hint}\n\nFix the code and retry.`;
+      return `ERROR: tool '${name}' timed out after 120s.\n${r.error}\nTry a shorter/simpler call or check that VS Code is open and responsive.`;
     }
     return `ERROR calling '${name}': ${r.error}\nRead the error carefully, fix the call or try a different approach.`;
   }
 
   function argSummary(call) {
     if (!call) return "";
-    if (call.tool === "execute_luau") {
-      const code = (call.arguments && call.arguments.code) || "";
-      const first = code.split("\n").map((s) => s.trim()).filter(Boolean)[0] || "";
-      return first.slice(0, 46);
-    }
     const a = call.arguments || {};
     const k = Object.keys(a)[0];
     if (!k) return "";
@@ -1573,10 +1296,9 @@
     return lines > 1 ? `${first} · ${lines} lines` : first;
   }
 
-  // Full args / code, shown in a tool chip's expandable body.
+  // Full args, shown in a tool chip's expandable body.
   function callBody(call) {
     const a = call.arguments || {};
-    if (call.tool === "execute_luau") return (a.code || "").trim();
     try { return JSON.stringify(a, null, 2); } catch { return String(a); }
   }
 
@@ -1716,19 +1438,11 @@
           const failName = ZSParse.toolNameFromText(res.raw || "") || "command";
           if (res.item) {
             const detail = res.reason === "unclosed" ? "cut off"
-              : res.reason === "luaOpener" ? "missing ###LUA###"
               : res.reason === "envelope" ? "bad format"
-              // DSML is not JSON at all - it is DeepSeek's own markup - so the
-              // default "bad JSON" would send the user (and anyone reading a bug
-              // report) looking for a syntax slip that does not exist.
-              : res.reason === "dsml" ? "wrong format"
               : "bad JSON";
             decorate.toolBox(res.item, failName, "err", detail, true, "", ZS.toolCategory(failName));
           }
-          // Pass the detected command name so the feedback only offers the
-          // ###LUA### block when it actually applies (execute_luau) - never for a
-          // truncated/broken execute_blender_code or other JSON-only command.
-          base = await submitAndGetBase(ZS.FEEDBACK.parseError(res.reason, failName));
+          base = await submitAndGetBase(ZS.FEEDBACK.parseError(res.reason));
           continue;
         }
         if (res.kind === "text") break; // final answer
@@ -1865,14 +1579,7 @@
             A.toolCallsSinceReminder++;
             if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
               A.toolCallsSinceReminder = 0;
-              // Scope the reminder to the primary Roblox server, exactly like
-              // list_commands: re-injecting EVERY connected server's tools (Blender
-              // etc.) merged flat would bloat the model's context - the opposite of
-              // what the model gets when it lists commands itself. Anti-drift only
-              // needs the primary Roblox set; addon commands were listed on demand
-              // and the bridge routes by name regardless.
-              toSend += ZS.toolsReminder(activeTools(), ui.getTargetName(), selectedTargetId);
-              if (selectedTargetId === "roblox") toSend += "\n" + ZS.memoryNudge();
+              toSend += ZS.toolsReminder(activeTools());
               diag("tools.reminder", { after: REMIND_TOOLS_EVERY });
             }
           }
@@ -2154,182 +1861,11 @@
   // The full system prompt for the CURRENT provider and user settings. One
   // definition, used both by the bootstrap and by the periodic re-injection, so
   // the two can never drift apart.
-  // Skills found in the workspace (.snapgent/skills/<name>/SKILL.md), as
-  // [{ name, description, path }]. Filled by the skills loader; empty = feature off.
-  let workspaceSkills = [];
-  // Every skill found on disk (enabled or not), for the Skills settings popup.
-  let allSkills = [];
-  // Persisted map { skillName: boolean }. A skill never toggled counts as enabled.
-  const SKILLS_ENABLED_KEY = "zsSkillsEnabled";
-  let skillsEnabled = {};
-  try {
-    chrome.storage.local.get(SKILLS_ENABLED_KEY, (result) => {
-      const saved = result && result[SKILLS_ENABLED_KEY];
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) skillsEnabled = saved;
-    });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load skill toggles:", error);
-  }
-  function isSkillEnabled(name) {
-    return skillsEnabled[name] !== false;
-  }
-  function setSkillEnabled(name, on) {
-    skillsEnabled = { ...skillsEnabled, [name]: !!on };
-    try { chrome.storage.local.set({ [SKILLS_ENABLED_KEY]: skillsEnabled }); } catch {}
-    workspaceSkills = allSkills.filter((s) => isSkillEnabled(s.name));
-  }
-
-  // â”€â”€ Antislop: bundled skill (core/antislop-data.js), Word + VS Code only â”€â”€
-  // Word: a condensed rule set goes straight into the system prompt (there is no
-  // workspace the model could read). VS Code: the skill files are installed into
-  // .snapgent/skills/ (never overwriting) and the model reads them on demand.
-  const ANTISLOP_KEY = "zsAntislopEnabled";
-  const ANTISLOP_TARGETS = ["word", "vscode"];
-  let antislopEnabled = false; // off until the user turns it on
-  try {
-    chrome.storage.local.get(ANTISLOP_KEY, (r) => { antislopEnabled = !!(r && r[ANTISLOP_KEY]); });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load Antislop toggle:", error);
-  }
-  function antislopApplies(id = selectedTargetId) { return ANTISLOP_TARGETS.includes(id); }
-  function antislopNames() {
-    return typeof ZS_ANTISLOP === "undefined" ? [] : Object.keys(ZS_ANTISLOP.vscode);
-  }
-  function antislopWordRules() {
-    return selectedTargetId === "word" && antislopEnabled && typeof ZS_ANTISLOP !== "undefined" ? ZS_ANTISLOP.word : "";
-  }
-  // Returns { ok:true } or { ok:false, error }. Installing never overwrites an existing skill.
-  async function setAntislopEnabled(on) {
-    if (on && selectedTargetId === "vscode") {
-      const createTool = activeTools().find((t) => bareToolName(t.name) === "create_file");
-      if (!createTool) return { ok: false, error: "create_file is not available on this server." };
-      await loadWorkspaceSkills();
-      for (const name of antislopNames()) {
-        if (allSkills.some((s) => s.name === name)) continue;
-        const r = await bg({ type: "call_tool", name: createTool.name,
-          arguments: { path: `.snapgent/skills/${name}/SKILL.md`, content: ZS_ANTISLOP.vscode[name] }, timeout: 8000 });
-        if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.text)) || "Could not install " + name + "." };
-      }
-    }
-    antislopEnabled = !!on;
-    try { chrome.storage.local.set({ [ANTISLOP_KEY]: antislopEnabled }); } catch {}
-    if (selectedTargetId === "vscode") {
-      for (const name of antislopNames()) setSkillEnabled(name, on);
-      await loadWorkspaceSkills();
-    }
-    return { ok: true };
-  }
-
-  // Scan .snapgent/skills/*/SKILL.md and fill workspaceSkills with name +
-  // one-line description (progressive disclosure: bodies are read on demand by
-  // the model via read_file). Never throws; on any problem the list stays empty.
-  async function loadWorkspaceSkills() {
-    workspaceSkills = [];
-    try {
-      const tools = activeTools();
-      const findTool = tools.find((t) => bareToolName(t.name) === "find_files");
-      const readTool = tools.find((t) => bareToolName(t.name) === "read_file");
-      if (!findTool || !readTool) return;
-      const found = await bg({ type: "call_tool", name: findTool.name,
-        arguments: { path: ".snapgent/skills", pattern: "**/SKILL.md" }, timeout: 5000 });
-      if (!found || !found.ok || !found.text) return;
-      let paths;
-      try { paths = JSON.parse(found.text); } catch { return; }
-      if (!Array.isArray(paths)) return;
-      const out = [];
-      for (const p of paths.slice(0, 30)) {
-        if (typeof p !== "string") continue;
-        const r = await bg({ type: "call_tool", name: readTool.name,
-          arguments: { path: p }, timeout: 5000 });
-        if (!r || !r.ok || !r.text) continue;
-        const fm = r.text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-        if (!fm) continue;
-        const clean = (v) => (v || "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, " ");
-        const name = clean((fm[1].match(/^name:\s*(.+)$/m) || [])[1]);
-        const description = clean((fm[1].match(/^description:\s*(.+)$/m) || [])[1]).slice(0, 200);
-        if (!name || !description) continue;
-        out.push({ name, description, path: p });
-      }
-      allSkills = out;
-      workspaceSkills = out.filter((s) => isSkillEnabled(s.name));
-      diag("skills.loaded", { count: out.length, enabled: workspaceSkills.length });
-    } catch (error) {
-      log("Could not load workspace skills:", error);
-    }
-  }
-
-  // Validate pasted SKILL.md text. Returns { ok, name, description } or { ok:false, error }.
-  const SKILL_MAX_BYTES = 20 * 1024;
-  function validateSkillText(text) {
-    if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Empty content." };
-    if (new Blob([text]).size > SKILL_MAX_BYTES) return { ok: false, error: "Too large (max 20 KB)." };
-    const fm = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-    if (!fm) return { ok: false, error: "Missing frontmatter (--- name / description ---)." };
-    const clean = (v) => (v || "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, " ");
-    const name = clean((fm[1].match(/^name:\s*(.+)$/m) || [])[1]);
-    const description = clean((fm[1].match(/^description:\s*(.+)$/m) || [])[1]);
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64)
-      return { ok: false, error: "name must be lowercase letters, digits and hyphens only (max 64)." };
-    if (!description) return { ok: false, error: "description is required." };
-    if (description.length > 200) return { ok: false, error: "description is too long (max 200 characters)." };
-    return { ok: true, name, description };
-  }
-
-  // Write a validated skill to .snapgent/skills/<name>/SKILL.md. create_file never
-  // overwrites, so an existing name is rejected. Imported skills start DISABLED.
-  async function importSkillText(text) {
-    const v = validateSkillText(text);
-    if (!v.ok) return v;
-    const createTool = activeTools().find((t) => bareToolName(t.name) === "create_file");
-    if (!createTool) return { ok: false, error: "create_file is not available on this server." };
-    if (allSkills.some((s) => s.name === v.name)) return { ok: false, error: `A skill named "${v.name}" already exists.` };
-    const r = await bg({ type: "call_tool", name: createTool.name,
-      arguments: { path: `.snapgent/skills/${v.name}/SKILL.md`, content: text }, timeout: 8000 });
-    if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.text)) || "Write failed." };
-    setSkillEnabled(v.name, false);
-    return { ok: true, name: v.name };
-  }
-
-  // Global skill library: stored in chrome.storage (not in any workspace). The
-  // model cannot read these, so they must be installed into a workspace (through
-  // the same review + importSkillText path) before they take effect.
-  const GLOBAL_SKILLS_KEY = "zsGlobalSkills";
-  let globalSkills = {}; // { name: { description, text } }
-  try {
-    chrome.storage.local.get(GLOBAL_SKILLS_KEY, (result) => {
-      const saved = result && result[GLOBAL_SKILLS_KEY];
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) globalSkills = saved;
-    });
-  } catch (error) {
-    console.warn("[snapgentV3] Could not load global skills:", error);
-  }
-  function persistGlobalSkills() {
-    try { chrome.storage.local.set({ [GLOBAL_SKILLS_KEY]: globalSkills }); } catch {}
-  }
-  function saveGlobalSkill(text) {
-    const v = validateSkillText(text);
-    if (!v.ok) return v;
-    if (globalSkills[v.name]) return { ok: false, error: `A global skill named "${v.name}" already exists.` };
-    globalSkills = { ...globalSkills, [v.name]: { description: v.description, text } };
-    persistGlobalSkills();
-    return { ok: true, name: v.name };
-  }
-  function removeGlobalSkill(name) {
-    const next = { ...globalSkills };
-    delete next[name];
-    globalSkills = next;
-    persistGlobalSkills();
-  }
-
   function systemPrompt() {
     return ZS.buildSystemPrompt({
       siteName: P.displayName,
       customPrompt: ui.getCustomPrompt(),
       providerNotes: P.promptExtra || "",
-      targetServer: selectedTargetId,
-      targetName: ui.getTargetName(),
-      skills: workspaceSkills,
-      antislopRules: antislopWordRules(),
     });
   }
 
@@ -2499,10 +2035,6 @@
   // ════════════════════════════════════════════════════════════════════════
   async function startSession() {
     if (A.running || A.starting) return;
-    if (selectedTargetId === "none") {
-      ui.toast("Select an MCP target first.");
-      return;
-    }
     // "Start session" is allowed ONLY on a blank conversation. Opening an
     // EXISTING conversation must never trigger the bootstrap.
     if (!P.chatIsEmpty() && !A.started) {
@@ -2532,7 +2064,7 @@
       if (!alive()) return;
       const selectedTools = activeTools();
       const vscodeServer = (A.bridge && A.bridge.servers || []).find((server) => server.id === "vscode");
-      if (selectedTargetId === "vscode" && A.bridge && A.bridge.connected &&
+      if (A.bridge && A.bridge.connected &&
           vscodeServer && vscodeServer.alive &&
           !selectedTools.some((tool) => bareToolName(tool.name) === "list_dir")) {
         ui.banner("warn", "VS Code workspace required",
@@ -2544,7 +2076,7 @@
           `Is the server online?`);
         return;
       }
-      if (selectedTargetId === "vscode") {
+      {
         const workspaceTool = activeTools().find((tool) => bareToolName(tool.name) === "list_dir");
         if (!workspaceTool) {
           ui.banner("warn", "VS Code workspace required",
@@ -2571,7 +2103,6 @@
           `Try a new chat or reload.`);
         return;
       }
-      if (selectedTargetId === "vscode") await loadWorkspaceSkills();
       if (!alive()) return;
       const prompt = systemPrompt();
       const base = await submitAndGetBase(prompt);
@@ -2664,7 +2195,6 @@
   const SVG = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
   const ICONS = {
     screen:  SVG('<rect x="3" y="4" width="18" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>'),
-    roblox:  SVG('<path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>'),
     read:    SVG('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
     edit:    SVG('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
     generate: SVG('<path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/>'),
@@ -3283,22 +2813,6 @@
         // "not run": there the command really did never execute.
         let detail = stopped ? "stopped"
           : (staleLastOrphan ? "not run" : (supersededOrphan ? "skipped" : ""));
-        // A DSML turn is the model calling a tool in its OWN markup, which can
-        // never be executed - it always resolves to the "dsml" parse_error. So
-        // once it has FINISHED streaming, "waiting to run" (spinner) and "not
-        // run" (grey) are both wrong: it is not pending, it is already decided.
-        // Left alone it inherited pendingExec and span for the whole
-        // RESUME_FRESH_MS window before settling grey (reported live 2026-08-22).
-        // Gated on !live on purpose: while the model is still WRITING the block
-        // it must behave like any other command and show the spinner, or a slow
-        // generation gives the user no feedback at all that anything is happening
-        // - the chip paints "run" as it streams, then repaints red here the
-        // moment generation ends. When our error result lands below, the
-        // error-aware settle just below is skipped (phase is no longer "done") so
-        // the more precise "bad format" wording survives.
-        if (!stopped && !live && phase !== "err" && ZSParse.DSML_RE.test(txt)) {
-          phase = "err"; detail = "wrong format";
-        }
         // Error-aware settle: a command whose injected result RIGHT BELOW is an
         // ERROR must never wear a green ✓. The loop paints this correctly while
         // it owns the turn, but a revisited conversation (or a node swap that
@@ -3489,14 +3003,12 @@
   //  UI  (control panel, onboarding, stop button, banners, toast, input cover)
   // ════════════════════════════════════════════════════════════════════════
   const ui = (() => {
-    let root, bar, stateEl, actionBtn, stopBtn, targetSelect, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
+    let root, bar, stateEl, actionBtn, stopBtn, switchBtn, menuEl, unstableEl, hideBtn, dotBtn;
     let hudHidden = false; // collapsed status card → round blue button (persisted)
-    let targetBtn, targetMenuEl;
     let cover, coverRaf, barRaf;
     let openMenuFn = null; // set by build(); lets the popup force the panel open via runtime message
     let bridgeOk = false, workspaceReady = false, workspaceProbePending = false, workspaceProbeAt = 0;
     let workspaceProbeFails = 0;
-    let studioDown = false, placeDown = false, appDown = false, addonOk = false, studioProcUp = false;
     let wasConnected = false, bridgeBannerEl = null;
 
     function positionMenu(anchor) {
@@ -3535,21 +3047,11 @@
           <span id="zs-state"></span>
           <button id="zs-action"></button>
           <button id="zs-stop" hidden>■ Stop</button>
-          <div class="zs-target-wrap" title="Choose which MCP server receives commands">
-            <select id="zs-target" aria-label="MCP target" hidden tabindex="-1">
-              <option value="none">None</option>
-              <option value="vscode">VS Code</option>
-              <option value="roblox">Roblox Studio</option>
-            </select>
-            <button id="zs-target-btn" type="button" aria-haspopup="listbox" aria-label="Choose MCP target"><span id="zs-target-name"></span></button>
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-          </div>
-          <button id="zs-switch" aria-label="Switch AI and options" title="Switch AI and options"><span id="zs-switch-name"></span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
+          <button id="zs-switch" aria-label="Options" title="Options"><span id="zs-switch-name"></span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
           <button id="zs-bar-hide" type="button" aria-label="Hide status card" title="Hide status card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg></button>
         </div>
         <button id="zs-dot" type="button" hidden aria-label="Show Snapgent status" title="Show Snapgent status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></button>
         <div id="zs-menu" hidden></div>
-        <div id="zs-target-menu" hidden></div>
         ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider may be unstable" hidden>⚠ unstable</button>` : ""}
       `;
       document.documentElement.appendChild(root);
@@ -3557,9 +3059,6 @@
       stateEl = root.querySelector("#zs-state");
       actionBtn = root.querySelector("#zs-action");
       stopBtn = root.querySelector("#zs-stop");
-      targetSelect = root.querySelector("#zs-target");
-      targetBtn = root.querySelector("#zs-target-btn");
-      targetMenuEl = root.querySelector("#zs-target-menu");
       switchBtn = root.querySelector("#zs-switch");
       hideBtn = root.querySelector("#zs-bar-hide");
       dotBtn = root.querySelector("#zs-dot");
@@ -3570,7 +3069,6 @@
         }
         if (dotBtn) dotBtn.hidden = !hudHidden;
         if (hudHidden && menuEl) menuEl.hidden = true;
-        if (hudHidden && targetMenuEl) targetMenuEl.hidden = true;
       };
       const persistHud = () => {
         try { chrome.storage.local.set({ [HUD_HIDDEN_KEY]: hudHidden }); } catch {}
@@ -3600,43 +3098,8 @@
         });
       } catch {}
       const swName = root.querySelector("#zs-switch-name");
-      if (swName) swName.textContent = P.displayName || P.id;
-      setTarget(selectedTargetId);
-      targetSelect.addEventListener("change", () => {
-        // Switching is always allowed (even while a session is running).
-        // After the new target is persisted, reload the page so the whole
-        // extension restarts cleanly against the newly selected MCP server.
-        selectedTargetId = targetSelect.value || "none";
-        const reloadPage = () => { try { location.reload(); } catch {} };
-        try {
-          chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage);
-        } catch (error) {
-          console.error("[snapgentV3] Could not save selected MCP target:", error);
-          reloadPage();
-        }
-      });
+      if (swName) swName.textContent = `${P.displayName || "Gemini"} · VS Code`;
       menuEl = root.querySelector("#zs-menu");
-      // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
-      // <select> stays the data source so the existing change handler is reused.
-      const targetTick = () => {
-        if (targetMenuEl.hidden) return;
-        positionTargetMenu();
-        requestAnimationFrame(targetTick);
-      };
-      targetBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (menuEl) menuEl.hidden = true;
-        targetMenuEl.hidden = !targetMenuEl.hidden;
-        if (!targetMenuEl.hidden) {
-          renderTargetMenu();
-          positionTargetMenu();
-          requestAnimationFrame(targetTick);
-        }
-      });
-      document.addEventListener("click", (e) => {
-        if (targetMenuEl.hidden) return;
-        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) targetMenuEl.hidden = true;
-      }, true);
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
       // (not just the bar). Meta's turn root is full-width with the reply in a
@@ -3677,7 +3140,7 @@
           });
         }
       };
-      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); if (targetMenuEl) targetMenuEl.hidden = true; toggleMenu(false); });
+      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleMenu(false); });
       openMenuFn = (toSupport) => { if (menuEl.hidden) toggleMenu(toSupport); };
       document.addEventListener("click", (e) => {
         if (menuEl.hidden) return;
@@ -3691,11 +3154,9 @@
       placeBar(); // start the per-frame anchoring loop
     }
 
-    // The primary button does different things depending on the current state
-    // (set by renderBar via actionBtn.dataset.kind).
     function onActionClick() {
       const kind = actionBtn.dataset.kind;
-      if (kind === "start" || kind === "start-degraded") startSession();
+      if (kind === "start") startSession();
     }
 
     // ── Custom prompt (persisted) ───────────────────────────────────────────
@@ -3712,374 +3173,41 @@
     } catch {}
     function getCustomPrompt() { return customPrompt; }
 
-    // ── Custom MCP servers (addons) ─────────────────────────────────────────
-    // Cached names for user-added MCP servers. The bridge remains the source of
-    // truth; this cache keeps addon names available in the target selector.
-    let customMcpServers = [];
-    try {
-      chrome.storage.local.get("zsCustomMcpServers", (r) => {
-        if (r && Array.isArray(r.zsCustomMcpServers)) {
-          customMcpServers = r.zsCustomMcpServers;
-        }
-      });
-    } catch {}
-    function saveCustomMcpServers() {
-      try { chrome.storage.local.set({ zsCustomMcpServers: customMcpServers }); } catch {}
-    }
-    // The bridge (config.json + live health) is the SOURCE OF TRUTH for which
-    // addon servers actually exist. Self-heal the local display-name cache when
-    // a configured server isn't already known.
-    function mergedMcpServers() {
-      const live = ((A.bridge && A.bridge.servers) || []).filter((sv) => sv.id !== "roblox");
-      const byId = new Map(customMcpServers.map((s) => [s.id, s]));
-      const merged = live.map((sv) => {
-        const cached = byId.get(sv.id);
-        return {
-          id: sv.id, name: (cached && cached.name) || sv.id, command: cached && cached.command,
-          alive: sv.alive, tools: sv.tools,
-        };
-      });
-      // Self-heal: cache didn't know about a server the bridge actually has.
-      let healed = false;
-      for (const sv of live) {
-        if (!byId.has(sv.id)) { customMcpServers.push({ id: sv.id, name: sv.id }); healed = true; }
-      }
-      if (healed) saveCustomMcpServers();
-      // A server we just added/removed but the bridge hasn't reported back on
-      // yet (mid-restart) - still show it, health unknown, so it doesn't blink
-      // out of the list during the few seconds the bridge is restarting.
-      for (const s of customMcpServers) {
-        if (!merged.some((m) => m.id === s.id)) merged.push({ ...s, alive: undefined, tools: undefined });
-      }
-      return merged;
-    }
-
-    function getTargetName(id = selectedTargetId) {
-      if (id === "none") return "None";
-      if (id === "roblox") return "Roblox Studio";
-      if (id === "vscode") return "VS Code";
-      if (id === "effectcraft") return "EffectCraft";
-      const server = mergedMcpServers().find((item) => item.id === id);
-      return server ? server.name : id;
-    }
-    const targetNameHtml = () =>
-      getTargetName().replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
-
-    function setTarget(id = selectedTargetId) {
-      if (!targetSelect) return;
-      const options = [
-        { id: "none", name: "None" },
-        { id: "vscode", name: "VS Code" },
-        { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
-        ...mergedMcpServers()
-          .filter((server) => !["vscode", "roblox", "effectcraft"].includes(server.id))
-          .map((server) => ({ id: server.id, name: getTargetName(server.id) })),
-      ].filter((option) => option.id === "none" || isMcpEnabled(option.id));
-      if (!options.some((option) => option.id === id)) {
-        options.push({ id, name: getTargetName(id) });
-      }
-      const optionsKey = options.map((option) => `${option.id}:${option.name}`).join("|");
-      if (targetSelect.dataset.optionsKey !== optionsKey) {
-          targetSelect.innerHTML = options
-            .map((option) => `<option value="${option.id.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">${option.name.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]))}</option>`)
-            .join("");
-        targetSelect.dataset.optionsKey = optionsKey;
-      }
-      targetSelect.value = id;
-      targetSelect.disabled = false; // never locked: the user may switch MCP target at any time
-      const nameEl = root && root.querySelector("#zs-target-name");
-      if (nameEl) nameEl.textContent = (options.find((option) => option.id === id) || { name: id }).name;
-      if (targetMenuEl && !targetMenuEl.hidden) renderTargetMenu();
-    }
-
-    function renderTargetMenu() {
-      if (!targetMenuEl || !targetSelect) return;
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      // Skip the rewrite when nothing changed: periodic status updates call
-      // setTarget() -> renderTargetMenu() and would otherwise destroy the buttons
-      // between mouse-down and mouse-up, so the click never fires.
-      const menuKey = selectedTargetId + "|" + [...targetSelect.options].map((o) => `${o.value}:${o.textContent}`).join("|");
-      if (targetMenuEl.dataset.menuKey === menuKey && targetMenuEl.childElementCount) return;
-      targetMenuEl.dataset.menuKey = menuKey;
-      const rows = [...targetSelect.options].map((o) => {
-        const cur = o.value === selectedTargetId;
-        return `<button type="button" class="zs-site-opt zs-target-opt${cur ? " zs-target-cur" : ""}" data-id="${esc(o.value)}"><span class="zs-site-name"><span>${esc(o.textContent)}</span></span>${cur ? `<span class="zs-site-badge">active</span>` : ""}</button>`;
-      }).join("");
-      targetMenuEl.innerHTML =
-        `<section class="zs-menu-sec"><div class="zs-sec-label"><span>MCP target</span></div>${rows}</section>`;
-      targetMenuEl.querySelectorAll(".zs-target-opt").forEach((b) =>
-        b.addEventListener("click", () => {
-          targetMenuEl.hidden = true;
-          if (b.dataset.id === selectedTargetId) return;
-          targetSelect.value = b.dataset.id;
-          targetSelect.dispatchEvent(new Event("change"));
-        }));
-    }
-
-    function positionTargetMenu() {
-      if (!targetMenuEl || targetMenuEl.hidden || !targetBtn) return;
-      const a = targetBtn.getBoundingClientRect();
-      const vw = document.documentElement.clientWidth || window.innerWidth;
-      const vh = document.documentElement.clientHeight || window.innerHeight;
-      const w = Math.min(targetMenuEl.offsetWidth || 220, vw - 16);
-      const left = Math.max(8, Math.min(a.left, vw - w - 8));
-      const spaceAbove = a.top - 16;
-      targetMenuEl.style.left = `${Math.round(left)}px`;
-      targetMenuEl.style.right = "auto";
-      if (spaceAbove >= 160 || spaceAbove >= vh - a.bottom - 16) {
-        targetMenuEl.style.top = "auto";
-        targetMenuEl.style.bottom = `${Math.round(vh - a.top + 6)}px`;
-        targetMenuEl.style.maxHeight = `${Math.max(100, Math.min(spaceAbove, vh - 16))}px`;
-      } else {
-        const top = Math.min(vh - 108, a.bottom + 6);
-        targetMenuEl.style.top = `${Math.round(top)}px`;
-        targetMenuEl.style.bottom = "auto";
-        targetMenuEl.style.maxHeight = `${Math.max(100, vh - top - 8)}px`;
-      }
-    }
-    // ── The "more" menu (⋯) ─────────────────────────────────────────────────
-    // One popover holding every secondary control. Opens above the bar.
-    // ── MCP settings popup (toggle which servers are enabled) ───────────────
-    function allMcpOptions() {
-      const base = [
-        { id: "vscode", name: "VS Code" },
-        { id: "roblox", name: "Roblox Studio" },
-        { id: "effectcraft", name: "EffectCraft" },
-      ];
-      const extra = mergedMcpServers()
-        .filter((s) => !base.some((b) => b.id === s.id))
-        .map((s) => ({ id: s.id, name: getTargetName(s.id) }));
-      return [...base, ...extra];
-    }
-
-    function openMcpSettings() {
-      const old = document.getElementById("zs-mcp-pop");
-      if (old) old.remove();
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const servers = mergedMcpServers();
-      const rows = allMcpOptions().map((o) => {
-        const sv = servers.find((s) => s.id === o.id);
-        const toolCount = (sv && sv.tools) || (o.id === "roblox" && A.bridge && A.bridge.tools) || 0;
-        const meta = toolCount ? `${toolCount} tools` : "";
-        return `<label class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(o.name)}</span><span class="zs-mcp-row-meta">${esc(meta)}</span></span><input type="checkbox" class="zs-mcp-check" data-id="${esc(o.id)}" ${isMcpEnabled(o.id) ? "checked" : ""}><span class="zs-mcp-toggle"></span></label>`;
-      }).join("");
-      const pop = document.createElement("div");
-      pop.id = "zs-mcp-pop";
-      pop.innerHTML =
-        `<div class="zs-mcp-pop-card" role="dialog" aria-label="MCP settings">` +
-          `<div class="zs-mcp-pop-head"><span>MCP servers</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-          `<div class="zs-mcp-pop-note">Only enabled servers appear in the dropdown and are read by the AI. Disabled servers cost no tokens.</div>` +
-          `<div class="zs-mcp-pop-list">${rows}</div>` +
-          `<div class="zs-mcp-pop-head" style="border-top:1px solid rgba(128,128,128,.25);margin-top:4px"><span>Sessions</span></div>` +
-          `<label class="zs-mcp-row" title="Let a hidden tab keep its session running instead of parking it"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Background sessions</span><span class="zs-mcp-row-meta">Keep working while this tab is in the background</span></span><input type="checkbox" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}></label>` +
-          `<label class="zs-mcp-row" title="Run a command that arrives in a reply written somewhere else, e.g. from the ChatGPT mobile app"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Remote commands</span><span class="zs-mcp-row-meta">Run commands from replies written on another device</span></span><input type="checkbox" id="zs-remote-commands" ${remoteCommands ? "checked" : ""}></label>` +
-          
-        `</div>`;
-      document.documentElement.appendChild(pop);
-
-      const close = () => {
-        pop.remove();
-        // If the active target was just disabled, move to the first enabled one
-        // and reload so the whole extension restarts against it.
-        if (!isMcpEnabled(selectedTargetId)) {
-          const next = allMcpOptions().find((o) => isMcpEnabled(o.id));
-          if (next) {
-            selectedTargetId = next.id;
-            const reloadPage = () => { try { location.reload(); } catch {} };
-            try { chrome.storage.local.set({ [TARGET_STORAGE_KEY]: selectedTargetId }, reloadPage); } catch { reloadPage(); }
-            return;
-          }
-        }
-        setTarget(selectedTargetId);
-      };
-      pop.addEventListener("click", (e) => { if (e.target === pop) close(); });
-      pop.querySelector(".zs-mcp-pop-close").addEventListener("click", close);
-      const bgBox = pop.querySelector("#zs-bg-sessions");
-      if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
-      const remoteBox = pop.querySelector("#zs-remote-commands");
-      if (remoteBox) remoteBox.addEventListener("change", () => {
-        setRemoteCommands(remoteBox.checked);
-        // Turning it on must not fire a command that was already on screen: make
-        // the reply in front of the user the baseline, so only replies that turn
-        // up from now on are adopted.
-        if (remoteBox.checked && remoteAdopter) {
-          const item = P.lastAssistant();
-          remoteAdopter.clear();
-          remoteAdopter.setBaseline(item ? turnKey(item) : null);
-        }
-      });
-      pop.querySelectorAll(".zs-mcp-check").forEach((box) =>
-        box.addEventListener("change", () => {
-          setMcpEnabled(box.dataset.id, box.checked);
-          // Refresh the dropdown right away so a re-enabled server is selectable
-          // without waiting for the popup to close.
-          setTarget(selectedTargetId);
-        }));
-    }
-
-    // ── Skills settings popup (toggle which workspace skills are listed) ────
-    function openSkillsSettings() {
-      const old = document.getElementById("zs-mcp-pop");
-      if (old) old.remove();
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const pop = document.createElement("div");
-      pop.id = "zs-mcp-pop";
-      let mode = "list"; // "list" | "paste" | "review"
-      let draft = "";
-      let importMsg = "";
-      const renderImport = () => {
-        const v = mode === "review" ? validateSkillText(draft) : null;
-        const body = mode === "paste"
-          ? `<input type="file" id="zs-skill-file" accept=".md,.txt,text/markdown,text/plain" style="margin-bottom:6px;font-size:11px;max-width:100%">` +
-            `<textarea id="zs-skill-text" rows="10" style="width:100%;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;background:transparent;color:inherit;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px" placeholder="Paste the full SKILL.md here (with --- name / description --- frontmatter)">${esc(draft)}</textarea>` +
-            `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-            `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-cancel" class="zs-gear" style="flex:1">Cancel</button><button id="zs-skill-review" class="zs-gear" style="flex:1">Review</button></div>`
-          : `<div class="zs-mcp-pop-note" style="color:#ffb454">Review carefully. Third-party skills can contain instructions that make the AI run commands or change files. It will be saved DISABLED until you turn it on.</div>` +
-            `<div class="zs-mcp-pop-note"><b>${esc(v.name || "")}</b> - ${esc(v.description || "")}</div>` +
-            `<pre style="max-height:220px;overflow:auto;white-space:pre-wrap;font:11px ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.4);border-radius:6px;padding:6px;margin:6px 0">${esc(draft)}</pre>` +
-            `<div class="zs-mcp-pop-note" style="color:#ff6b6b">${esc(importMsg)}</div>` +
-            `<div style="display:flex;gap:8px;margin-top:8px"><button id="zs-skill-back" class="zs-gear" style="flex:1">Back</button><button id="zs-skill-global" class="zs-gear" style="flex:1">Save to global</button><button id="zs-skill-confirm" class="zs-gear" style="flex:1">Confirm import</button></div>`;
-        pop.innerHTML =
-          `<div class="zs-mcp-pop-card" role="dialog" aria-label="Import skill">` +
-            `<div class="zs-mcp-pop-head"><span>Import skill</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-            body + `</div>`;
-        pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
-        const fileInput = pop.querySelector("#zs-skill-file");
-        if (fileInput) fileInput.addEventListener("change", () => {
-          const f = fileInput.files && fileInput.files[0];
-          if (!f) return;
-          if (f.size > SKILL_MAX_BYTES) { importMsg = "File too large (max 20 KB)."; renderImport(); return; }
-          const reader = new FileReader();
-          reader.onload = () => {
-            draft = String(reader.result || "");
-            importMsg = "";
-            renderImport();
-          };
-          reader.onerror = () => { importMsg = "Could not read the file."; renderImport(); };
-          reader.readAsText(f);
-        });
-        const on = (id, fn) => { const el = pop.querySelector(id); if (el) el.addEventListener("click", fn); };
-        on("#zs-skill-cancel", () => { mode = "list"; importMsg = ""; draft = ""; render(); });
-        on("#zs-skill-review", () => {
-          draft = pop.querySelector("#zs-skill-text").value;
-          const chk = validateSkillText(draft);
-          if (!chk.ok) { importMsg = chk.error; renderImport(); return; }
-          if (allSkills.some((s) => s.name === chk.name)) { importMsg = `A skill named "${chk.name}" already exists.`; renderImport(); return; }
-          importMsg = ""; mode = "review"; renderImport();
-        });
-        on("#zs-skill-back", () => { mode = "paste"; importMsg = ""; renderImport(); });
-        on("#zs-skill-global", () => {
-          const res = saveGlobalSkill(draft);
-          if (!res.ok) { importMsg = res.error; renderImport(); return; }
-          mode = "list"; draft = ""; importMsg = "";
-          render();
-        });
-        on("#zs-skill-confirm", async () => {
-          const res = await importSkillText(draft);
-          if (!res.ok) { importMsg = res.error; renderImport(); return; }
-          mode = "list"; draft = ""; importMsg = "";
-          await loadWorkspaceSkills();
-          if (pop.isConnected) render();
-        });
-      };
-      const render = () => {
-        if (mode !== "list") { renderImport(); return; }
-        const rows = allSkills.length
-          ? allSkills.map((s) => `<label class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(s.name)}</span><span class="zs-mcp-row-meta">${esc(s.description)}</span></span><input type="checkbox" class="zs-mcp-check" data-name="${esc(s.name)}" ${isSkillEnabled(s.name) ? "checked" : ""}><span class="zs-mcp-toggle"></span></label>`).join("")
-          : `<div class="zs-mcp-pop-note">No skills found in .snapgent/skills/ (VS Code workspace only).</div>`;
-        pop.innerHTML =
-          `<div class="zs-mcp-pop-card" role="dialog" aria-label="Skills settings">` +
-            `<div class="zs-mcp-pop-head"><span>Skills</span><button class="zs-mcp-pop-close" aria-label="Close">&#10005;</button></div>` +
-            `<div class="zs-mcp-pop-note">Only enabled skills are listed in the prompt. Changes apply to the next chat session.</div>` +
-            `<div class="zs-mcp-pop-list">${rows}</div>` +
-            `<div class="zs-mcp-pop-note" style="margin-top:10px"><b>Global library</b> (stored in this browser; install into a workspace to use)</div>` +
-            (Object.keys(globalSkills).length
-              ? Object.keys(globalSkills).map((n) => `<div class="zs-mcp-row"><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(n)}</span><span class="zs-mcp-row-meta">${esc(globalSkills[n].description)}</span></span><button class="zs-gear zs-gskill-install" data-name="${esc(n)}">Install</button><button class="zs-gear zs-gskill-del" data-name="${esc(n)}">Delete</button></div>`).join("")
-              : `<div class="zs-mcp-pop-note">Empty. Use "Save to global" while reviewing an import.</div>`) +
-            `<div style="margin-top:8px"><button id="zs-skill-import" class="zs-gear" style="width:100%">+ Import skill</button></div>` +
-          `</div>`;
-        pop.querySelector(".zs-mcp-pop-close").addEventListener("click", () => pop.remove());
-        pop.querySelectorAll(".zs-gskill-install").forEach((b) => b.addEventListener("click", () => {
-          const g = globalSkills[b.dataset.name];
-          if (!g) return;
-          draft = g.text; importMsg = "";
-          if (allSkills.some((s) => s.name === b.dataset.name)) { importMsg = `A skill named "${b.dataset.name}" already exists in this workspace.`; }
-          mode = "review"; render();
-        }));
-        pop.querySelectorAll(".zs-gskill-del").forEach((b) => b.addEventListener("click", () => {
-          removeGlobalSkill(b.dataset.name); render();
-        }));
-        const impBtn = pop.querySelector("#zs-skill-import");
-        if (impBtn) impBtn.addEventListener("click", () => { mode = "paste"; draft = ""; importMsg = ""; render(); });
-        pop.querySelectorAll(".zs-mcp-check").forEach((box) =>
-          box.addEventListener("change", () => setSkillEnabled(box.dataset.name, box.checked)));
-      };
-      pop.addEventListener("click", (e) => { if (e.target === pop) pop.remove(); });
-      document.documentElement.appendChild(pop);
-      render();
-      if (selectedTargetId === "vscode") loadWorkspaceSkills().then(() => { if (pop.isConnected) render(); });
-    }
-
-    // Skills section of the Switch AI menu: the bundled Antislop row first, then
-    // the workspace skills (VS Code only). Rows that do not apply to the selected
-    // MCP target are dimmed and disabled. Switching target reloads the page, so
-    // this only needs to be right when the menu is built.
-    function skillsSectionHtml() {
-      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const bundled = antislopNames();
-      const wsOk = selectedTargetId === "vscode";
-      const row = (cls, attr, name, meta, checked, dim) =>
-        `<label class="zs-mcp-row zs-skill-row${dim ? " zs-skill-dim" : ""}"${dim ? ' title="Not available for this MCP target"' : ""}><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">${esc(name)}</span><span class="zs-mcp-row-meta">${esc(meta)}</span></span><input type="checkbox" class="zs-mcp-check ${cls}" ${attr} ${checked ? "checked" : ""} ${dim ? "disabled" : ""}><span class="zs-mcp-toggle"></span></label>`;
-      let rows = row("zs-antislop-check", "", "Antislop", "Natural writing in Word, no AI-slop code or design in VS Code", antislopEnabled, !antislopApplies());
-      for (const s of allSkills) {
-        if (bundled.includes(s.name)) continue;
-        rows += row("zs-skill-check", `data-name="${esc(s.name)}"`, s.name, s.description, isSkillEnabled(s.name), !wsOk);
-      }
-      return `<section class="zs-menu-sec"><div class="zs-sec-label"><span>Skills</span></div>${rows}<div class="zs-mcp-pop-note" id="zs-skills-msg">Changes apply to the next chat session.</div></section>`;
-    }
+    function getTargetName() { return "VS Code"; }
 
     function buildMenu() {
-      const here = (P.displayName || "").toLowerCase();
-      const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
-      let sites = "";
-      for (const s of AI_SITES) {
-        const current = s.name.toLowerCase() === here;
-        const label = `<span class="zs-site-name"><span>${s.name}</span><span class="zs-site-host">${hostOf(s.url)}</span></span>`;
-        sites += current
-          ? `<div class="zs-site-opt zs-site-here">${label}<span class="zs-site-badge">active</span></div>`
-          : `<button class="zs-site-opt" data-u="${s.url}">${label}<span class="zs-site-go">&rarr;</span></button>`;
-      }
+      const vs = (A.bridge && A.bridge.servers || []).find((s) => s.id === "vscode");
+      const tools = activeTools().length || (vs && vs.tools) || 0;
+      const vsState = !A.bridge || !A.bridge.connected
+        ? "Bridge offline — run start.bat"
+        : vs && vs.alive
+          ? `${tools} tools available`
+          : "VS Code MCP offline";
       menuEl.innerHTML =
-        `<div class="zs-menu-head"><span class="zs-menu-logo">snapgentV3</span></div>
+        `<div class="zs-menu-head"><span class="zs-menu-logo">snapgentV3</span><span class="zs-menu-tag">Gemini · VS Code</span></div>
          <section class="zs-menu-sec">
-           <div class="zs-sec-label zs-sec-label-row"><span>Switch AI</span><span><button id="zs-skills-settings" class="zs-gear" title="Skills" aria-label="Skills">&#9733;</button><button id="zs-mcp-settings" class="zs-gear" title="MCP settings" aria-label="MCP settings">&#9881;</button></span></div>
-           <div class="zs-site-grid">${sites}</div>
+           <div class="zs-sec-label"><span>MCP Target</span></div>
+           <div class="zs-mcp-row" style="cursor:default">
+             <span class="zs-mcp-row-info">
+               <span class="zs-mcp-row-name">VS Code</span>
+               <span class="zs-mcp-row-meta">${vsState}</span>
+             </span>
+             <span class="zs-site-badge">active</span>
+           </div>
          </section>
-         ${skillsSectionHtml()}`;
-      const open = (url) => { try { window.open(url, "_blank", "noopener"); } catch {} menuEl.hidden = true; };
-      menuEl.querySelectorAll("button.zs-site-opt, .zs-tip-opt").forEach((b) =>
-        b.addEventListener("click", () => open(b.dataset.u)));
-      const gear = menuEl.querySelector("#zs-mcp-settings");
-      if (gear) gear.addEventListener("click", (e) => { e.stopPropagation(); menuEl.hidden = true; openMcpSettings(); });
-      const skillsMsg = menuEl.querySelector("#zs-skills-msg");
-      const antiBox = menuEl.querySelector(".zs-antislop-check");
-      if (antiBox) antiBox.addEventListener("change", async () => {
-        const want = antiBox.checked;
-        antiBox.disabled = true;
-        const res = await setAntislopEnabled(want);
-        antiBox.disabled = false;
-        if (!res.ok) {
-          antiBox.checked = !want;
-          if (skillsMsg) skillsMsg.textContent = res.error;
-        } else if (skillsMsg) {
-          skillsMsg.textContent = "Changes apply to the next chat session.";
-        }
-      });
-      menuEl.querySelectorAll(".zs-skill-check").forEach((box) =>
-        box.addEventListener("change", () => setSkillEnabled(box.dataset.name, box.checked)));
-      const starBtn = menuEl.querySelector("#zs-skills-settings");
-      if (starBtn) starBtn.addEventListener("click", (e) => { e.stopPropagation(); menuEl.hidden = true; openSkillsSettings(); });
+         <section class="zs-menu-sec">
+           <div class="zs-sec-label"><span>Sessions</span></div>
+           <label class="zs-mcp-row" title="Let a hidden tab keep its session running instead of parking it">
+             <span class="zs-mcp-row-info">
+               <span class="zs-mcp-row-name">Background sessions</span>
+               <span class="zs-mcp-row-meta">Keep working while this tab is in the background</span>
+             </span>
+             <input type="checkbox" class="zs-mcp-check" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}>
+             <span class="zs-mcp-toggle"></span>
+           </label>
+         </section>`;
+      const bgBox = menuEl.querySelector("#zs-bg-sessions");
+      if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
     }
 
     // ── First-time onboarding card (bridge missing) ─────────────────────────
@@ -4098,7 +3226,7 @@
         `<div id="zs-setup-head"><span id="zs-setup-logo">snapgentV3</span><span id="zs-setup-tag">Setup</span></div>` +
         `<div id="zs-setup-sub">3 quick steps.</div>` +
         `<ol id="zs-setup-steps">` +
-          `<li>Open <b>Settings</b></li>` +
+          `<li>Open a folder in <b>VS Code</b></li>` +
           `<li>Run <code>start.bat</code></li>` +
           `<li>Press <b>Start</b></li>` +
         `</ol>` +
@@ -4156,198 +3284,70 @@
       showSetup();
     }
 
-    // The single source of truth for the bar's content. Decides the status tone,
-    // the state line and the primary action from the live state:
-    //  • starting        → spinner, "Starting the Roblox agent…"
-    //  • session active   → "Agent active · N tools" (no action)
-    //  • fresh blank chat → "Standby…" (or a bridge/Studio warning), action = Start
-    //  • existing chat    → "No agent in this chat" (informs only, no action)
+    // The single source of truth for the bar's content.
     function renderBar() {
       if (!bar) return;
-      setTarget(selectedTargetId);
-      // indicator = an optional leading spinner; msg = the wrappable text.
       let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false;
-      // Orphaned page: check FIRST and return. Nothing below can be true any
-      // more - the status poll is stopped, so every value it would render (the
-      // connected state, "Agent active", and the tool count) is a frozen snapshot of a
-      // build this page no longer talks to. Leaving those up contradicted the
-      // "reload this page" banner sitting right next to them, which is exactly
-      // the confusing state Seb caught on 2026-08-14.
-      // No action button here: the banner already carries the Reload one.
       if (A.staleExtension) {
         toneClass = "warn"; warn = true;
         msg = `<b>Disconnected</b> · reload page`;
-      }
-      // Show "Starting…" for the whole bootstrap. If the user actually leaves for
-      // a new (empty) chat, syncSessionState clears A.starting, so this naturally
-      // falls back to that chat's own state - no fragile per-key check here (fresh
-      // chats share a key, and the conversation id only appears mid-bootstrap).
-      else if (A.starting) {
+      } else if (A.starting) {
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `Starting…`;
         label = "Starting…"; kind = "starting"; disabled = true;
-      } else if (A.started && selectedTargetId !== "roblox") {
-        const server = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
+      } else if (A.started) {
+        const server = (A.bridge.servers || []).find((item) => item.id === "vscode");
         const tools = activeTools().length || (server && server.tools) || 0;
         if (!A.bridge.connected) {
           toneClass = "warn"; warn = true;
           msg = `<b>Active</b> · run start.bat`;
         } else if (!bridgeOk) {
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · ${targetNameHtml()} offline`;
+          msg = `<b>Active</b> · VS Code offline`;
         } else {
           toneClass = "active";
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""} · ${targetNameHtml()}`;
-        }
-      } else if (A.started) {
-        // Prefer the ADVERTISED list length (A.toolList - the AGGREGATE catalogue
-        // across every connected MCP server, already filtered by the vision/blocked
-        // gate so it matches what the model actually has: e.g. screen_capture is
-        // absent on non-vision providers like Kimi). After a page reload A.toolList
-        // is empty until the next list_tools, so fall back to the sum of every
-        // server's per-server health count (Roblox + addons like Blender) - NOT the
-        // Roblox-only count, which made the total drop to just 27 after a reload.
-        const selectedServer = A.bridge &&
-          (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
-        const tools = activeTools().length ||
-          (selectedServer && selectedServer.tools) ||
-          (selectedTargetId === "roblox" && A.bridge && A.bridge.tools) || 0;
-        // "N tools" only means StudioMCP itself is up - it advertises its full
-        // catalogue even with no Studio/place attached (see probe_studio() in
-        // bridge.py), so showing it while Studio/place isn't actually usable
-        // reads as "everything's fine" when tool calls will just fail. Surface
-        // the real blocker instead in that case.
-        if (A.bridge && A.bridge.connected === false) {
-          // placeDown/appDown/studioDown are all false in this case (they're
-          // only computed when the bridge IS connected - see setStatus), so
-          // without this check the bridge dropping fell through to the
-          // stale "N tools" text below, reading as if nothing was wrong.
-          toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
-        } else if ((placeDown || appDown || studioDown) && addonOk) {
-          // DEGRADED session by CHOICE: the user started the agent with Roblox
-          // down but other MCP server(s) alive (the "Start agent (Roblox
-          // offline)" path) - they may only want the addon tools (e.g. Blender).
-          // Keep the warning tone as the honest health signal, but do NOT keep the
-          // red imperative "open Roblox Studio" nag on screen for the whole
-          // session (warn=false → no zs-state-warn red text). The full nag
-          // still shows when NO server is usable (the branches below).
-          toneClass = "warn";
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""} · Roblox offline`;
-        } else if (placeDown) {
-          toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · open a place in Studio`;
-        } else if (appDown || studioDown) {
-          toneClass = "warn"; warn = true;
-          msg = studioProcUp
-            ? `<b>Active</b> · Studio not connected`
-            : `<b>Active</b> · open Studio`;
-        } else {
-          toneClass = "active";
-          // The green "Agent active" text is the live status signal.
-          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""}`;
+          msg = `<b>Active</b>${tools ? ` · ${tools} tools` : ""} · VS Code`;
         }
       } else if (P.isFreshChat() || P.chatIsEmpty()) {
-        // Treat ANY empty chat (no turns yet) as the standby/start case - not just
-        // the strict fresh-chat match. isFreshChat() also requires an exact root
-        // path AND the editor already mounted; on a cold load (e.g. arriving from a
-        // search-engine link) the SPA can show pathname/editor before they settle,
-        // which used to drop into the discouraging "No agent here" branch on a page
-        // that is actually empty and startable. "No agent here" is only correct for
-        // an EXISTING conversation (one that has turns) we did not start.
-        if (selectedTargetId === "none") {
-          toneClass = "standby";
-          msg = `No MCP target selected`;
+        const selectedServer = (A.bridge.servers || []).find((item) => item.id === "vscode");
+        const vscodeWorkspaceMissing = !!A.bridge.connected && !!selectedServer && !!selectedServer.alive &&
+          !(selectedServer.tools > 0);
+        if (!bridgeOk || !workspaceReady) {
+          toneClass = "warn"; warn = true;
+          msg = !A.bridge.connected
+            ? `Run <b>start.bat</b>`
+            : (bridgeOk || vscodeWorkspaceMissing)
+              ? workspaceProbePending
+                ? `Checking <b>VS Code workspace</b>…`
+                : `Open a <b>folder in VS Code</b>`
+              : `<b>VS Code unavailable</b>`;
           label = `▶︎ Start`; kind = "start"; disabled = true;
-          actionBtn.title = "Select an MCP target first";
         } else {
-          const selectedServer = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
-          const vscodeWorkspaceMissing = selectedTargetId === "vscode" &&
-            !!A.bridge.connected && !!selectedServer && !!selectedServer.alive &&
-            !(selectedServer.tools > 0);
-          if (selectedTargetId !== "roblox" &&
-              (!bridgeOk || (selectedTargetId === "vscode" && !workspaceReady))) {
-            toneClass = "warn"; warn = true;
-            msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
-              : selectedTargetId === "vscode" && (bridgeOk || vscodeWorkspaceMissing)
-                ? workspaceProbePending
-                  ? `Checking <b>VS Code workspace</b>…`
-                  : `Open a <b>folder in VS Code</b>`
-                : `<b>${targetNameHtml()} unavailable</b>`;
-            label = `▶︎ Start`; kind = "start"; disabled = true;
-          } else if (bridgeOk && (selectedTargetId !== "vscode" || workspaceReady)) {
-            toneClass = "standby";
-            msg = `Ready.`;
-            label = `▶︎ Start`; kind = "start";
-          } else if (addonOk) {
-            // Roblox is down but another MCP server is live: allow a DEGRADED start
-            // (yellow). The agent runs on the other server(s); Roblox tools stay
-            // unavailable until Studio is back. Button enabled, but visibly warned.
-            toneClass = "warn"; warn = true;
-            msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
-              : studioProcUp
-                ? `<b>Studio not connected</b>`
-                : `<b>Studio offline</b>`;
-            label = "▶︎ Start (offline)"; kind = "start-degraded";
-          } else {
-            toneClass = "warn"; warn = true;
-            msg = !A.bridge.connected
-              ? `Run <b>start.bat</b>`
-              : placeDown
-                ? `Open a <b>place</b> in Studio`
-                : (appDown || studioDown) && studioProcUp
-                  ? `Studio not connected`
-                  : appDown
-                    ? `Open <b>Studio</b>`
-                    : studioDown
-                      ? `Open <b>Studio</b>`
-                      : `Open <b>Studio</b>`;
-            label = `▶︎ Start`; kind = "start";
-          }
-          if (selectedTargetId === "roblox") disabled = !bridgeOk && !addonOk;
+          toneClass = "standby";
+          msg = `Ready.`;
+          label = `▶︎ Start`; kind = "start";
         }
       } else {
         toneClass = "noagent";
         msg = `No agent. Open a new chat.`;
       }
-      // Parked on visibility: the loop is alive but deliberately frozen because
-      // this tab is not the foreground tab of its window. Say so explicitly -
-      // otherwise the bar keeps claiming "Agent active" while nothing advances,
-      // which reads as a hang (and is what users reported as "it died in the
-      // background"). No red warn tone: this is a normal, recoverable pause.
       if (A.parked && (A.running || A.starting)) {
         toneClass = "warn"; warn = false;
         msg = `<b>Paused</b> · open this tab`;
       }
-      // Provider mode guard: some sites (e.g. Arena) only work in one chat mode.
-      // When the provider reports the current mode is unsupported, override the
-      // bar into a visible warning and disable Start until the user switches back.
-      // Skipped once a session is started/starting (the mode is fixed for the
-      // conversation by then). Reactive: renderBar runs on every sweep, so the
-      // warning appears/clears the instant the user changes the mode dropdown.
       if (!A.started && !A.starting && P.modeWarning) {
         const modeWarn = P.modeWarning();
         if (modeWarn) {
           toneClass = "warn"; warn = true; msg = modeWarn;
-          if (kind === "start" || kind === "start-degraded") disabled = true;
+          if (kind === "start") disabled = true;
         }
       }
-      // Only touch the DOM when something actually changed. renderBar runs on
-      // every sweep; rewriting stateEl.innerHTML each time recreated the spinner
-      // <span> and RESTARTED its CSS animation, so "Starting…" appeared to stutter.
       const busy = !stopBtn.hidden;
-      // Keep target and provider selectors available before startup so the user
-      // can choose both sides of the connection before launching the agent.
       const showExtras = true;
       const sig = [toneClass, indicator, msg, label, kind, disabled, warn, busy, showExtras].join("|");
       if (sig === lastBarSig) return;
       lastBarSig = sig;
-      // Set the tone WITHOUT clobbering other classes (e.g. zs-bar-inline, which
-      // placeBar adds for the in-flow mount - overwriting className broke the
-      // layout, making the bar fall back to fixed positioning and overlap).
       bar.classList.remove("tone-standby", "tone-active", "tone-warn", "tone-noagent", "tone-starting");
       bar.classList.add(`tone-${toneClass}`);
       stateEl.innerHTML = indicator + `<span class="zs-state-txt">${msg}</span>`;
@@ -4355,12 +3355,7 @@
       actionBtn.textContent = label;
       actionBtn.dataset.kind = kind;
       actionBtn.disabled = disabled;
-      // The Stop button replaces the action button while the agent is busy.
-      // With no kind (e.g. agent active, or an existing chat) there's no primary
-      // action to offer, so the button is hidden entirely.
       actionBtn.style.display = (busy || !kind) ? "none" : "";
-      // AI selector + tips/support: only once a session is live. Discord stays
-      // visible in every state (it's the help link).
       if (switchBtn) switchBtn.style.display = showExtras ? "" : "none";
     }
     let lastBarSig = "";
@@ -4373,141 +3368,53 @@
       A.bridge = s;
       if (!bar) return;
       const servers = s.servers || [];
-      if (selectedTargetId !== "roblox") {
-        const selected = servers.find((item) => item.id === selectedTargetId);
-        const serverConnected = !!s.connected && !!selected && !!selected.alive;
-        const ready = serverConnected &&
-          ((selected.tools || 0) > 0 || activeTools().length > 0);
-        bridgeOk = ready;
-        studioDown = false;
-        placeDown = false;
-        appDown = false;
-        studioProcUp = false;
-        addonOk = false;
-        setTarget(selectedTargetId);
-        if (wasConnected && !s.connected) bridgeAlert(true);
-        if (s.connected) bridgeAlert(false);
-        wasConnected = s.connected;
-        if (s.connected && !setupSeen) {
-          setupSeen = true;
-          try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
-        }
-        // Workspace probe throttle. A 5 s floor was too tight: renderBar() is
-        // re-entrant (status timer + DOM mutations + this block's own finally()),
-        // so the probe could fire twice in a row and reach ~24 list_dir/min -
-        // measured 29,280 probe calls in one day, which starved real tool calls
-        // and made the bridge look unreachable. The success floor is 120 s: a live
-        // probe log showed 788 list_dir results (592 of them this exact probe) in
-        // six hours, i.e. one probe every 30 s, all of them saying the same thing.
-        // Backoff grows after a failure and success resets it to the floor.
-        const probeFloor = workspaceReady === false && workspaceProbeFails > 0
-          ? Math.min(5000 * Math.pow(2, Math.min(workspaceProbeFails, 5)), 300000)
-          : 120000;
-        if (selectedTargetId === "vscode" && serverConnected && !workspaceProbePending &&
-            Date.now() - workspaceProbeAt >= probeFloor) {
-          workspaceProbeAt = Date.now();
-          workspaceProbePending = true;
-          ensureTools(false).then(() => {
-            const workspaceTool = activeTools().find((tool) => bareToolName(tool.name) === "list_dir");
-            bridgeOk = serverConnected &&
-              ((selected.tools || 0) > 0 || activeTools().length > 0);
-            if (!workspaceTool) {
-              workspaceReady = false;
-              workspaceProbeFails += 1;
-              return;
-            }
-            return bg({
-              type: "call_tool",
-              name: workspaceTool.name,
-              arguments: { path: "." },
-              timeout: 5000,
-            }).then((result) => {
-              workspaceReady = !!(result && result.ok);
-              workspaceProbeFails = workspaceReady ? 0 : workspaceProbeFails + 1;
-            });
-          }).catch((error) => {
-            workspaceReady = false;
-            workspaceProbeFails += 1;
-            console.warn("[snapgentV3] Could not verify VS Code workspace:", error);
-          }).finally(() => {
-            workspaceProbePending = false;
-            // Do NOT call renderBar() here: this block runs *inside* renderBar(),
-            // so it would recurse and re-arm the probe immediately - one of the
-            // causes of the list_dir probe storm.
-          });
-        } else if (selectedTargetId === "vscode" && !serverConnected) {
-          workspaceReady = false;
-        }
-        renderBar();
-        refreshSetup(s.connected);
-        return;
-      }
-      // snapgentV3 status tracks ONLY the primary Roblox MCP server. Every other
-      // server is an addon and must NEVER make the status/gate look connected while
-      // Roblox itself is down. Old bridges don't send per-server health, so fall
-      // back to the aggregate signals they do send (mcpAlive / total tools).
-      const roblox = servers.find((x) => x.id === "roblox");
-      const mcpUp = roblox ? !!roblox.alive : (!!s.mcpAlive || servers.some((x) => x.alive));
-      // Roblox-only count drives the connectivity gate; an addon must never make
-      // the Roblox target appear usable while Roblox itself is down...
-      const robloxTools = roblox ? (roblox.tools || 0) : (s.tools || 0);
-      const mcpOk = s.connected && (mcpUp || robloxTools > 0);
-      // ...but the DISPLAYED count is the aggregate across every server (Roblox +
-      // addons like Blender), so it stays consistent with the bar and doesn't
-      // under-report when addon servers are loaded.
-      const totalTools = servers.reduce((n, x) => n + (x.tools || 0), 0) || s.tools || robloxTools;
-      // studio === false means the MCP server answered but the Studio is not USABLE
-      // (no place loaded). studioApp tells the two sub-cases apart:
-      //   studioApp === false → no Studio connected at all (app closed OR its MCP
-      //                         server option is disabled - indistinguishable).
-      //   studioApp === true  → Studio open but no place loaded (home screen / place
-      //                         closed mid-session). THIS is the case that used to
-      //                         wrongly read "Connected".
-      // null/undefined = unknown (old bridge / probe busy) → don't degrade.
-      const studioOff = mcpOk && s.studio === false;
-      const noApp = studioOff && s.studioApp === false;
-      const noPlace = studioOff && s.studioApp === true;
-      const ok = mcpOk && !studioOff;
-      // Studio PROCESS running on the machine (bridge-side tasklist check).
-      // Splits noApp into its two truly different situations: Studio not
-      // launched at all vs Studio OPEN but its MCP plugin never registered
-      // with the bridge. The plugin only attempts to register ONCE (at Studio
-      // boot or on a panel/toggle interaction) and never retries by itself,
-      // so for the second case "open Roblox Studio" is dead-end advice - the
-      // action that actually works (validated live 3x, 2026-07-11) is opening
-      // Assistant Settings > MCP Servers inside the already-open Studio.
-      const procUp = s.studioProc === true;
-      let txt;
-      if (!s.connected) txt = "Bridge offline, run start.bat";
-      else if (!mcpOk) txt = "Bridge OK, open Roblox Studio";
-      else if (noPlace) txt = "Roblox Studio is open but no place is loaded - open a place";
-      else if (noApp) txt = procUp
-        ? "Studio is open but not connected - in Studio, open Assistant Settings > MCP Servers (or toggle its MCP server off/on)"
-        : "Roblox Studio not connected - open it and enable its MCP server";
-      else if (studioOff) txt = "Studio not connected";
-      else txt = `Connected · ${totalTools} tools ready`;
-      stateEl.title = txt;
-      bridgeOk = ok;
-      studioDown = studioOff;
-      placeDown = noPlace;
-      appDown = noApp;
-      studioProcUp = procUp;
-      // A non-Roblox MCP (Blender, Sketchfab, ...) that is actually alive. When
-      // Roblox itself is down but such a server is present, the session can still
-      // start in a DEGRADED mode - the agent just can't touch Roblox until Studio
-      // is back. Gated on s.connected so a dropped bridge never reads as usable.
-      addonOk = !!s.connected && servers.some((x) => x.id !== "roblox" && x.alive && (x.tools || 0) > 0);
-      // Bridge-drop alert: a clear, persistent red banner the moment a
-      // previously-connected bridge goes offline. Clears on reconnect.
+      const selected = servers.find((item) => item.id === "vscode");
+      const serverConnected = !!s.connected && !!selected && !!selected.alive;
+      const ready = serverConnected &&
+        ((selected.tools || 0) > 0 || activeTools().length > 0);
+      bridgeOk = ready;
       if (wasConnected && !s.connected) bridgeAlert(true);
       if (s.connected) bridgeAlert(false);
       wasConnected = s.connected;
-      // Once the bridge has connected at least once, onboarding is done: never
-      // resurface the "download the bridge" setup card again (otherwise, if the
-      // bridge later drops, it would reappear on top of the bridge-lost banner).
       if (s.connected && !setupSeen) {
         setupSeen = true;
         try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
+      }
+      const probeFloor = workspaceReady === false && workspaceProbeFails > 0
+        ? Math.min(5000 * Math.pow(2, Math.min(workspaceProbeFails, 5)), 300000)
+        : 120000;
+      if (serverConnected && !workspaceProbePending &&
+          Date.now() - workspaceProbeAt >= probeFloor) {
+        workspaceProbeAt = Date.now();
+        workspaceProbePending = true;
+        ensureTools(false).then(() => {
+          const workspaceTool = activeTools().find((tool) => bareToolName(tool.name) === "list_dir");
+          bridgeOk = serverConnected &&
+            ((selected.tools || 0) > 0 || activeTools().length > 0);
+          if (!workspaceTool) {
+            workspaceReady = false;
+            workspaceProbeFails += 1;
+            return;
+          }
+          return bg({
+            type: "call_tool",
+            name: workspaceTool.name,
+            arguments: { path: "." },
+            timeout: 5000,
+          }).then((result) => {
+            workspaceReady = !!(result && result.ok);
+            workspaceProbeFails = workspaceReady ? 0 : workspaceProbeFails + 1;
+          });
+        }).catch((error) => {
+          workspaceReady = false;
+          workspaceProbeFails += 1;
+          console.warn("[snapgentV3] Could not verify VS Code workspace:", error);
+        }).finally(() => {
+          workspaceProbePending = false;
+          renderBar();
+        });
+      } else if (!serverConnected) {
+        workspaceReady = false;
       }
       renderBar();
       refreshSetup(s.connected);
@@ -4721,7 +3628,6 @@
         bar.style.display = "none";
         clearAnchorPad();
         if (menuEl) menuEl.hidden = true;
-        if (targetMenuEl) targetMenuEl.hidden = true;
         placeDot();
         return;
       }
@@ -5132,7 +4038,7 @@
     }
 
     build();
-    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { setStatus, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The
@@ -5408,7 +4314,7 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.type === "zs-status") {
-      ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, studio: msg.studio, studioApp: msg.studioApp, studioProc: msg.studioProc, tools: msg.tools, servers: msg.servers });
+      ui.setStatus({ connected: msg.connected, mcpAlive: msg.mcpAlive, tools: msg.tools, servers: msg.servers });
     }
     if (msg && msg.type === "zs-resume") {
       // Manual "resume the pending command" - from the popup's Resume button.
@@ -5873,68 +4779,6 @@
     agentLoop(P.assistantCount() - 1);
     return { ok: true, len: txt.length };
   }
-  // ── Commands that arrive from another device (opt-in) ──────────────────────
-  // A reply written in the ChatGPT mobile app reaches this page through the
-  // server-side conversation sync, so nothing in the loop's own send/wait path
-  // ever sees it: it used to be read as plain text and dropped. Watch the
-  // conversation instead and adopt such a reply the moment it is painted.
-  // MutationObserver for immediacy, plus a slow interval because a hidden tab
-  // throttles timers to roughly one tick a minute.
-  const remoteAdopter = ZSGuard.createRemoteCommandAdopter({ limit: 64 });
-  (function watchRemoteCommands() {
-    if (typeof MutationObserver !== "function") return;
-    let timer = null;
-    const check = async () => {
-      // Nothing to do while the opt-in is off: reading the last assistant turn and
-      // parsing its commands is the heaviest work in this watcher.
-      if (!remoteCommands) return;
-      const item = P.lastAssistant();
-      const key = item ? turnKey(item) : null;
-      let txt = "";
-      try { txt = item ? P.itemText(item) : ""; } catch { txt = ""; }
-      const hasSignature = !!txt && ZSParse.hasToolSignature(txt);
-      const calls = hasSignature ? ZSParse.parseToolCalls(txt) : [];
-      let generating = false;
-      try { generating = !!(P.isGenerating && P.isGenerating()); } catch {}
-      const decision = remoteAdopter.decide({
-        enabled: remoteCommands,
-        started: !!A.started,
-        busy: !!(A.running || A.starting || A.injecting),
-        generating,
-        key,
-        hasSignature,
-        callCount: calls.length,
-        allExecuted: !!key && calls.length > 0 && calls.every((c) => executedCalls.has(key, c)),
-      });
-      if (decision !== "adopt") return;
-      diag("remote.command", { calls: calls.map((c) => c.tool || c.command), len: txt.length });
-      const r = await resumePending({ force: true });
-      diag("remote.resume", r);
-    };
-    const schedule = () => {
-      if (!remoteCommands) return;
-      if (timer) return;
-      timer = setTimeout(() => { timer = null; check().catch(() => {}); }, 800);
-    };
-    try {
-      if (document.body) new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
-      else document.addEventListener("DOMContentLoaded", () => schedule(), { once: true });
-    } catch {}
-    // A hidden tab throttles timers to about one tick a minute, so the observer
-    // alone is not enough there - poll while the feature is on, and stop polling
-    // when the user switches it off.
-    let poll = null;
-    const setPolling = (on) => {
-      if (on && !poll) {
-        poll = setInterval(() => { check().catch(() => {}); }, 5000);
-      } else if (!on && poll) {
-        clearInterval(poll);
-        poll = null;
-      }
-    };
-    remoteCommandListeners.push(setPolling);
-    setPolling(remoteCommands);
-  })();
 
   // Retry loop for the reload case: cheap, and it only ever acts on a pending
   // command with no result below it. Silent unless it actually resumes.

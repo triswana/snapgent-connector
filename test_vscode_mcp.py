@@ -64,22 +64,6 @@ class VscodeMcpTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vscode_mcp.apply_patch("app.txt", [])
 
-    def test_vscode_storage_paths_include_macos_installations(self):
-        with patch.object(vscode_mcp.sys, "platform", "darwin"):
-            paths = vscode_mcp._vscode_storage_paths()
-        self.assertEqual(len(paths), 3)
-        self.assertTrue(all(path.name == "storage.json" for path in paths))
-        self.assertTrue(any("Code - Insiders" in str(path) for path in paths))
-
-    def test_vscode_storage_paths_include_linux_installations(self):
-        with patch.object(vscode_mcp.sys, "platform", "linux"), patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": "/tmp/vscode-config"}
-        ):
-            paths = vscode_mcp._vscode_storage_paths()
-        self.assertEqual(len(paths), 3)
-        self.assertEqual(paths[0], Path("/tmp/vscode-config/Code/User/globalStorage/storage.json"))
-        self.assertTrue(any("VSCodium" in str(path) for path in paths))
-
     def test_vscode_active_folder_windows_handles_process_checks(self):
         with patch.object(vscode_mcp.sys, "platform", "win32"), patch.dict("os.environ", {}, clear=True):
             # 1. tasklist command fails (non-zero return code) -> returns None

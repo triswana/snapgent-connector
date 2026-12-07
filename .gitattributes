@@ -1,5 +1,11 @@
-# Shell launchers MUST keep LF endings: a CRLF checkout makes bash fail on
-# macOS/Linux with "$'\r': command not found". The repo is developed on
-# Windows (autocrlf), so pin these explicitly.
-*.command text eol=lf
-*.sh       text eol=lf
+# Normalize line endings across Windows launchers and source files.
+*       text=auto
+*.bat   text eol=crlf
+*.ps1   text eol=crlf
+*.py    text eol=lf
+*.js    text eol=lf
+*.json  text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.md    text eol=lf
+*.png   binary

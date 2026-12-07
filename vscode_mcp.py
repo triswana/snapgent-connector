@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Modified from herdodp/snapgent-connector for Windows VS Code workspace MCP execution.
 import fnmatch
 import json
 import os
@@ -32,35 +34,25 @@ def _vscode_active_folder() -> Optional[Path]:
         if cand.is_dir():
             return cand
 
-    if sys.platform == "win32":
-        try:
-            result = subprocess.run(
-                ["tasklist", "/NH"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                check=False,
-            )
-            if result.returncode != 0:
-                return None
-            valid_procs = ("Code.exe", "Code - Insiders.exe", "VSCodium.exe")
-            if not any(proc in result.stdout for proc in valid_procs):
-                return None
-        except (subprocess.SubprocessError, OSError):
+    try:
+        result = subprocess.run(
+            ["tasklist", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        if result.returncode != 0:
             return None
+        valid_procs = ("Code.exe", "Code - Insiders.exe", "VSCodium.exe")
+        if not any(proc in result.stdout for proc in valid_procs):
+            return None
+    except (subprocess.SubprocessError, OSError):
+        return None
 
-    all_paths = list(_vscode_storage_paths())
-    if sys.platform == "linux":
-        config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        all_paths.append(config / "codium" / "User" / "globalStorage" / "storage.json")
-        all_paths.append(config / "Code - OSS" / "User" / "globalStorage" / "storage.json")
-        home = Path.home()
-        all_paths.append(home / ".var/app/com.vscodium.codium/config/VSCodium/User/globalStorage/storage.json")
-        all_paths.append(home / "snap/codium/current/.config/VSCodium/User/globalStorage/storage.json")
-
-    for storage_path in all_paths:
+    for storage_path in _vscode_storage_paths():
         if not storage_path.is_file():
             continue
         try:
@@ -83,7 +75,7 @@ def _vscode_active_folder() -> Optional[Path]:
             try:
                 parsed = urlparse(uri)
                 path = unquote(parsed.path)
-                if sys.platform == "win32" and re.match(r"^/[A-Za-z]:/", path):
+                if re.match(r"^/[A-Za-z]:/", path):
                     path = path[1:]
                 candidate = Path(path).resolve()
             except (OSError, ValueError):
@@ -94,25 +86,11 @@ def _vscode_active_folder() -> Optional[Path]:
 
 
 def _vscode_storage_paths() -> List[Path]:
-    if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA")
-        if not appdata:
-            return []
-        return [
-            Path(appdata) / product / "User" / "globalStorage" / "storage.json"
-            for product in ("Code", "Code - Insiders", "VSCodium")
-        ]
-
-    if sys.platform == "linux":
-        config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        return [
-            config / product / "User" / "globalStorage" / "storage.json"
-            for product in ("Code", "Code - Insiders", "VSCodium")
-        ]
-
-    support = Path.home() / "Library" / "Application Support"
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return []
     return [
-        support / product / "User" / "globalStorage" / "storage.json"
+        Path(appdata) / product / "User" / "globalStorage" / "storage.json"
         for product in ("Code", "Code - Insiders", "VSCodium")
     ]
 
@@ -508,9 +486,7 @@ def run_command(command: str, args: Optional[List[str]] = None) -> str:
         raise ValueError("Command cannot be empty.")
     root = get_root()
     extra_args = args or []
-    if os.name == "nt":
-        return _run_process(["cmd.exe", "/c", command, *extra_args], root, timeout=30)
-    return _run_process([command, *extra_args], root, timeout=30)
+    return _run_process(["cmd.exe", "/c", command, *extra_args], root, timeout=30)
 
 
 def _package_script_command(script: str, root: Path) -> List[str]:
@@ -532,9 +508,7 @@ def _package_script_command(script: str, root: Path) -> List[str]:
         manager = "yarn"
     elif (root / "bun.lock").exists() or (root / "bun.lockb").exists():
         manager = "bun"
-    if os.name == "nt":
-        return ["cmd.exe", "/c", manager, "run", script]
-    return [manager, "run", script]
+    return ["cmd.exe", "/c", manager, "run", script]
 
 
 def run_project_script(script: str) -> str:

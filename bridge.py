@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Cross-platform local WebSocket bridge for Snapgent MCP servers."""
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Modified from herdodp/snapgent-connector for Windows + Chrome + Gemini + VS Code MCP.
+"""Local WebSocket bridge connecting Gemini (Chrome) to VS Code MCP on Windows."""
 
 import asyncio
-import contextlib
 import json
 import logging
 import os
 import re
 import signal
-import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,28 +20,22 @@ except ImportError:
     websockets = None
 
 
-if getattr(sys, "frozen", False):
-    # PyInstaller build: config.json and logs live next to the .exe, not in the temp extraction dir.
-    ROOT = Path(sys.executable).resolve().parent
-else:
-    ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 LOG_PATH = ROOT / "logs" / "bridge_debug.log"
 HOSTS = ["127.0.0.1", "::1"]
-STREAM_HOST = "127.0.0.1"
 PORT = int(os.environ.get("ZS_BRIDGE_PORT", "17613"))
-# Live progress channel: GET /events (SSE) + GET /status on a plain HTTP port next to
-# the websocket, so any consumer (curl, browser, an API wrapper) can watch what the
-# bridge is doing while a tool call is still running instead of waiting for the result.
-STREAM_PORT = int(os.environ.get("ZS_BRIDGE_STREAM_PORT", str(PORT + 1)))
-STREAM_BACKLOG = 200
 
-# WebSocket origin policy. A browser always sends an Origin header on the handshake, so
-# without a check any page the user has open could connect to ws://127.0.0.1:PORT and
-# run MCP tools, including run_command and write_file through the VS Code server. Only
-# extension origins are accepted. Requests without an Origin (CLI clients, tests,
-# native apps) are allowed because they are not cross-site browser requests.
-EXTENSION_ORIGIN_SCHEMES = ("chrome-extension", "moz-extension", "safari-web-extension")
+# WebSocket origin policy. Production connections must come from the configured
+# Chrome extension ID; origin-less clients are disabled unless explicitly enabled.
+EXTENSION_ID = os.environ.get("ZS_EXTENSION_ID", "").strip().lower()
+EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
+EXTENSION_ORIGIN = (
+    f"chrome-extension://{EXTENSION_ID}"
+    if EXTENSION_ID_RE.fullmatch(EXTENSION_ID)
+    else ""
+)
+ALLOW_ORIGINLESS = os.environ.get("ZS_ALLOW_ORIGINLESS", "").strip() == "1"
 EXTRA_ORIGINS = tuple(
     origin.strip().lower()
     for origin in os.environ.get("ZS_BRIDGE_EXTRA_ORIGINS", "").split(",")
@@ -51,15 +44,12 @@ EXTRA_ORIGINS = tuple(
 
 
 def _origin_allowed(origin: Optional[str]) -> bool:
-    if origin is None:
-        return True
-    candidate = origin.strip().lower()
+    candidate = (origin or "").strip().lower()
     if not candidate:
-        return True
+        return ALLOW_ORIGINLESS
     if candidate in EXTRA_ORIGINS:
         return True
-    scheme, separator, rest = candidate.partition("://")
-    return bool(separator) and bool(rest) and scheme in EXTENSION_ORIGIN_SCHEMES
+    return bool(EXTENSION_ORIGIN) and candidate == EXTENSION_ORIGIN
 
 
 def _websocket_origin(websocket: Any) -> Optional[str]:
@@ -103,73 +93,6 @@ def _build_origin_gate() -> Optional[Any]:
     return process_request_legacy
 
 
-# Self-contained live view served at "/" on the stream port. Kept as one small
-# string so the bridge still has no template/build dependency: it renders the
-# SAME frames /events already streams (event, tool, ms, chars/tok) plus a
-# /status poll for the "running now" elapsed time.
-INDEX_HTML = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>snapgentV3 bridge · live</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
- :root{color-scheme:dark}
- body{margin:0;background:#0d0f12;color:#e6e6ea;font:13px/1.45 ui-sans-serif,"Segoe UI",sans-serif}
- header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid #23262d;position:sticky;top:0;background:#0d0f12}
- h1{font-size:14px;margin:0;font-weight:700;letter-spacing:.2px}
- .dot{width:8px;height:8px;border-radius:50%;background:#5cbf9a;box-shadow:0 0 8px #5cbf9a}
- .dot.busy{background:#eab308;box-shadow:0 0 8px #eab308}
- .muted{color:#8a8f9a}
- .mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
- #now{padding:12px 18px;border-bottom:1px solid #23262d}
- #now .row{display:flex;justify-content:space-between;gap:12px;padding:3px 0}
- table{width:100%;border-collapse:collapse}
- th,td{text-align:left;padding:6px 18px;border-bottom:1px solid #171a1f;white-space:nowrap}
- th{color:#8a8f9a;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px}
- tr.start td:nth-child(2){color:#fde68a}
- tr.end td:nth-child(2){color:#5cbf9a}
- tr.end.bad td:nth-child(2){color:#ef6b6b}
- td.cmd{max-width:46vw;overflow:hidden;text-overflow:ellipsis}
-</style></head><body>
-<header><span class="dot" id="dot"></span><h1>snapgentV3 bridge</h1>
- <span class="muted mono" id="meta">connecting…</span></header>
-<div id="now"><div class="row muted"><span>running now</span><span class="mono" id="queue">0</span></div><div id="busy"></div></div>
-<table><thead><tr><th>time</th><th>event</th><th>tool</th><th>ms</th><th>tok</th><th>detail</th></tr></thead>
-<tbody id="rows"></tbody></table>
-<script>
-const rows=document.getElementById('rows'), dot=document.getElementById('dot'),
-      meta=document.getElementById('meta'), busy=document.getElementById('busy'),
-      queue=document.getElementById('queue');
-const esc=(s)=>String(s==null?'':s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function add(f){
-  const tr=document.createElement('tr');
-  const bad=f.ok===false||f.error;
-  tr.className=(f.event==='tool_start'?'start':f.event==='tool_end'?'end':'')+(bad?' bad':'');
-  const t=new Date((f.at||Date.now()/1000)*1000).toLocaleTimeString();
-  const detail=f.error||f.detail||f.phase||f.server||(f.chars!=null?f.chars+' chars':'');
-  tr.innerHTML='<td class="mono muted">'+t+'</td><td>'+esc(f.event)+'</td><td class="cmd">'+esc(f.tool||'')+
-    '</td><td class="mono">'+(f.ms!=null?esc(f.ms):'')+'</td><td class="mono">'+(f.tok!=null?esc(f.tok):'')+
-    '</td><td class="cmd muted">'+esc(detail)+'</td>';
-  rows.prepend(tr);
-  while(rows.children.length>200) rows.lastChild.remove();
-}
-async function poll(){
-  try{
-    const s=await (await fetch('/status',{cache:'no-store'})).json();
-    meta.textContent='v'+(s.version||'?')+' · seq '+s.seq+' · '+s.subscribers+' subscriber(s)';
-    queue.textContent=s.queue;
-    dot.className='dot'+(s.queue?' busy':'');
-    busy.innerHTML=(s.busy||[]).map(b=>'<div class="row"><span>'+esc(b.tool||'?')+
-      '</span><span class="mono">'+(((b.elapsed_ms||0)/1000).toFixed(1))+'s</span></div>').join('')
-      ||'<div class="row muted"><span>idle</span><span></span></div>';
-  }catch(e){ meta.textContent='bridge unreachable'; dot.className='dot busy'; }
-}
-const es=new EventSource('/events');
-es.onmessage=()=>{};
-['tool_start','tool_end','tool_loading','stream','stall'].forEach(n=>es.addEventListener(n,e=>{
-  try{ add(Object.assign({event:n},JSON.parse(e.data))); }catch(_){}
-}));
-poll(); setInterval(poll,1000);
-</script></body></html>"""
 MCP_PROTOCOL_VERSION = "2024-11-05"
 BRIDGE_VERSION = "3.9.14"
 MAX_LOG_CHARS = 1000
@@ -288,14 +211,7 @@ class MCPServer:
                     timeout=12,
                 )
                 await self._notify("notifications/initialized")
-                result = await self._request("tools/list", {}, timeout=20)
-                raw_tools = result.get("tools", []) if isinstance(result, dict) else []
-                if not isinstance(raw_tools, list):
-                    raise RuntimeError("MCP tools/list returned an invalid tool list.")
-                self.tools = [
-                    tool for tool in raw_tools
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str)
-                ]
+                await self.refresh_tools(timeout=20)
                 self.ready = True
                 log(f"[{self.server_id}] MCP server up ({len(self.tools)} tools advertised)")
                 return True
@@ -304,6 +220,22 @@ class MCPServer:
                 log(f"[{self.server_id}] MCP startup failed: {self.error}")
                 await self.stop()
                 return False
+
+    async def refresh_tools(self, timeout: float = 10) -> bool:
+        """Re-query tools/list when the server is alive (e.g. VS Code folder opened later)."""
+        if not self.alive:
+            return False
+        result = await self._request("tools/list", {}, timeout=timeout)
+        raw_tools = result.get("tools", []) if isinstance(result, dict) else []
+        if not isinstance(raw_tools, list):
+            raise RuntimeError("MCP tools/list returned an invalid tool list.")
+        next_tools = [
+            tool for tool in raw_tools
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        ]
+        changed = next_tools != self.tools
+        self.tools = next_tools
+        return changed
 
     async def stop(self) -> None:
         process = self.process
@@ -462,102 +394,12 @@ class MCPServer:
             raise
 
 
-class EventHub:
-    """Fan-out of bridge progress frames to HTTP (SSE) and websocket consumers.
-
-    Nothing here changes the tool result path: a frame is advisory only, so a slow or
-    absent subscriber can never block or fail a tool call.
-    """
-
-    def __init__(self, backlog: int = STREAM_BACKLOG) -> None:
-        self._backlog = backlog
-        self._recent: List[Dict[str, Any]] = []
-        self._subs: set = set()
-        self._seq = 0
-        self._busy: Dict[str, Dict[str, Any]] = {}
-
-    def snapshot(self) -> Dict[str, Any]:
-        # elapsed_ms is computed HERE, not stored: a consumer polling /status gets
-        # a live "how long has this been running" number without doing clock math
-        # against a `started` epoch it may render in another timezone.
-        now = time.time()
-        busy = []
-        for entry in self._busy.values():
-            row = dict(entry)
-            started = row.get("started")
-            if isinstance(started, (int, float)):
-                row["elapsed_ms"] = int((now - started) * 1000)
-            busy.append(row)
-        return {
-            "seq": self._seq,
-            "queue": len(self._busy),
-            "busy": busy,
-            "subscribers": len(self._subs),
-        }
-
-    def publish(self, event: str, **payload: Any) -> Dict[str, Any]:
-        self._seq += 1
-        frame = {"seq": self._seq, "at": time.time(), "event": event, **payload}
-        self._recent.append(frame)
-        if len(self._recent) > self._backlog:
-            del self._recent[: len(self._recent) - self._backlog]
-        for queue in list(self._subs):
-            try:
-                queue.put_nowait(frame)
-            except asyncio.QueueFull:
-                # A stalled reader loses frames; it must never stall the bridge.
-                pass
-        return frame
-
-    def begin(self, call_id: Any, tool: Optional[str], **extra: Any) -> Dict[str, Any]:
-        entry = {"id": call_id, "tool": tool, "started": time.time(), **extra}
-        self._busy[str(call_id)] = entry
-        return self.publish("tool_start", **entry)
-
-    def end(self, call_id: Any, ok: bool = True, **extra: Any) -> Dict[str, Any]:
-        entry = self._busy.pop(str(call_id), {})
-        started = entry.get("started", time.time())
-        # Tokens are an ESTIMATE of the result text (chars/4): the bridge has no
-        # tokenizer and the number is informational, not billed usage.
-        chars = extra.get("chars")
-        if isinstance(chars, int) and chars >= 0 and "tok" not in extra:
-            extra["tok"] = chars // 4
-        frame = {
-            "id": call_id,
-            "tool": entry.get("tool"),
-            "ok": bool(ok),
-            "ms": int((time.time() - started) * 1000),
-            **extra,
-        }
-        return self.publish("tool_end", **frame)
-
-    def busy_for(self, call_id: Any) -> Optional[Dict[str, Any]]:
-        return self._busy.get(str(call_id))
-
-    @contextlib.asynccontextmanager
-    async def subscribe(self, since: int = 0):
-        queue: asyncio.Queue = asyncio.Queue(maxsize=1024)
-        for frame in self._recent:
-            if frame["seq"] > since:
-                try:
-                    queue.put_nowait(frame)
-                except asyncio.QueueFull:
-                    break
-        self._subs.add(queue)
-        try:
-            yield queue
-        finally:
-            self._subs.discard(queue)
-
-
 class Bridge:
     def __init__(self) -> None:
         self.servers: Dict[str, MCPServer] = {}
         self.clients = set()
         self._client_lock = asyncio.Lock()
         self._catalog: List[Dict[str, Any]] = []
-        self._last_studio: Optional[bool] = None
-        self.hub = EventHub()
         # Replay guard state, keyed by a monotonic per-connection token instead of
         # id(websocket): the interpreter reuses an object id after a disconnect, and
         # an entry keyed by it would answer a later, unrelated connection.
@@ -785,19 +627,17 @@ class Bridge:
             log(f"[call] conn={id(websocket) % 100000} peer={peer} keys={sorted(request.keys())}")
         if kind == "ping":
             await self._send_client(websocket, {"type": "pong", "id": request_id})
-        elif kind == "studio_status":
-            studio, studio_app, studio_proc = await self._studio_status()
-            await self._send_client(
-                websocket,
-                {
-                    "type": "studio_status",
-                    "id": request_id,
-                    "studio": studio,
-                    "studio_app": studio_app,
-                    "studio_proc": studio_proc,
-                },
-            )
         elif kind == "list_tools":
+            changed = False
+            for server in list(self.servers.values()):
+                if server.alive and not server.tools:
+                    try:
+                        if await server.refresh_tools(timeout=10):
+                            changed = True
+                    except (asyncio.TimeoutError, RuntimeError, OSError, ValueError):
+                        pass
+            if changed:
+                self._rebuild_catalog()
             await self._send_client(
                 websocket,
                 {
@@ -824,25 +664,6 @@ class Bridge:
                 response = {"type": "mcp_status", "id": request_id, "ok": False, "alive": False, "error": str(error)}
             await self._send_client(websocket, response)
             await self.broadcast(self._connected_message())
-        elif kind == "add_server":
-            await self._change_server(websocket, request, remove=False)
-        elif kind == "remove_server":
-            await self._change_server(websocket, request, remove=True)
-        elif kind in ("stream", "progress"):
-            # Fire-and-forget progress frame (from the extension or any client): relay it
-            # to every websocket client and to the HTTP /events subscribers. No reply is
-            # sent - the sender already moved on, and a reply would look like a result.
-            nested = request.get("frame")
-            payload = {k: v for k, v in request.items() if k not in ("type", "frame", "id")}
-            if isinstance(nested, dict):
-                payload.update(nested)
-            event = payload.pop("event", None) or ("stream" if kind == "stream" else "progress")
-            self.hub.publish(str(event), **payload)
-        elif kind == "stream_status":
-            await self._send_client(
-                websocket,
-                {"type": "stream_status", "id": request_id, **self.hub.snapshot()},
-            )
         else:
             await self._send_client(
                 websocket,
@@ -950,16 +771,6 @@ class Bridge:
                 },
             )
             return
-        call_id = request_id if request_id is not None else f"{tool_name}-{int(time.time() * 1000)}"
-        self.hub.begin(call_id, name, server=server.server_id)
-        # Every begun call must be finalised exactly once. A websocket drop cancels
-        # the pending request task, which surfaces here as CancelledError and is not
-        # an ordinary failure: without this `finally` the busy entry outlived its
-        # socket and /status kept reporting a tool that was no longer running.
-        # `hub.end` pops the entry, so one terminal `tool_end` is published per call
-        # no matter which way the work below ends.
-        end_ok = False
-        end_extra: Dict[str, Any] = {}
         try:
             result = await server.call_tool(tool_name, arguments, timeout_seconds)
             text_parts = []
@@ -994,12 +805,9 @@ class Bridge:
                         "at": time.time(),
                         "response": {"type": "tool_result", "ok": True, "text": text, "images": images},
                     }
-            end_ok = not result.get("isError")
-            end_extra = {"chars": len(text)}
             log(f"<- {name} ({text[:120].replace(chr(10), ' ')})")
         except (asyncio.TimeoutError, RuntimeError, OSError, ValueError) as error:
             message = str(error)
-            end_extra = {"error": message[:200]}
             await self._send_client(
                 websocket,
                 {
@@ -1012,15 +820,9 @@ class Bridge:
             )
             log(f"<- {name} ERROR: {message[:MAX_LOG_CHARS]}")
         except asyncio.CancelledError:
-            # The client went away mid-call, so there is nobody to answer, but the
-            # busy entry must not survive the socket. The `finally` below clears it;
-            # cancellation itself is re-raised (see handle_client).
-            end_extra = {"error": "cancelled"}
             raise
         except Exception as error:
-            # An unexpected bug in a provider must not leave the queue stuck either.
             message = f"{type(error).__name__}: {error}"
-            end_extra = {"error": message[:200]}
             await self._send_client(
                 websocket,
                 {
@@ -1032,8 +834,6 @@ class Bridge:
                 },
             )
             log(f"<- {name} UNEXPECTED: {message[:MAX_LOG_CHARS]}")
-        finally:
-            self.hub.end(call_id, ok=end_ok, **end_extra)
 
     def _resolve_tool(self, name: str) -> Tuple[Optional[MCPServer], str]:
         if "/" in name:
@@ -1051,187 +851,6 @@ class Bridge:
         if len(matches) == 1:
             return matches[0][0], name
         return None, name
-
-    async def _studio_status(self) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
-        studio_server = self.servers.get("roblox")
-        studio_proc = await _process_running("RobloxStudioBeta.exe" if os.name == "nt" else "RobloxStudio")
-        if not studio_server or not studio_server.alive:
-            return None, None, studio_proc
-        if not any(tool["name"] == "get_studio_state" for tool in studio_server.tools):
-            return None, None, studio_proc
-        try:
-            result = await studio_server.call_tool("get_studio_state", {}, 8)
-        except (asyncio.TimeoutError, RuntimeError, OSError, ValueError):
-            return False, studio_proc, studio_proc
-        text = " ".join(
-            item.get("text", "")
-            for item in result.get("content", [])
-            if isinstance(item, dict) and isinstance(item.get("text"), str)
-        )
-        if result.get("isError") or re.search(
-            r"Unable to find an active Studio instance|previously active Studio has disconnected",
-            text,
-            re.IGNORECASE,
-        ):
-            return False, studio_proc, studio_proc
-        return True, True, studio_proc
-
-    async def _change_server(
-        self, websocket: Any, request: Dict[str, Any], remove: bool
-    ) -> None:
-        request_id = request.get("id")
-        server_id = request.get("server_id")
-        if (
-            not isinstance(server_id, str)
-            or server_id == "roblox"
-            or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", server_id)
-        ):
-            await self._send_client(
-                websocket,
-                {"type": "server_changed", "id": request_id, "ok": False, "error": "Invalid or protected MCP server id."},
-            )
-            return
-        try:
-            config = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
-            servers = config.setdefault("mcpServers", {})
-            if not isinstance(servers, dict):
-                raise RuntimeError("mcpServers must be a JSON object.")
-            if remove:
-                if server_id == "vscode":
-                    raise RuntimeError("The VS Code MCP server cannot be removed.")
-                servers.pop(server_id, None)
-            else:
-                command = request.get("command")
-                args = request.get("args", [])
-                env = request.get("env", {})
-                if not isinstance(command, str) or not command.strip():
-                    raise RuntimeError("MCP server command is required.")
-                if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
-                    raise RuntimeError("MCP server args must be an array of strings.")
-                if not isinstance(env, dict) or not all(isinstance(k, str) for k in env):
-                    raise RuntimeError("MCP server env must be an object.")
-                servers[server_id] = {"command": command, "args": args, "env": env}
-            temp_path = CONFIG_PATH.with_suffix(".json.tmp")
-            temp_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            temp_path.replace(CONFIG_PATH)
-            await self.stop_servers()
-            await self.start_servers()
-            await self._send_client(
-                websocket,
-                {"type": "server_changed", "id": request_id, "ok": True, "restarting": False},
-            )
-            await self.broadcast(self._connected_message())
-        except (OSError, json.JSONDecodeError, RuntimeError) as error:
-            await self._send_client(
-                websocket,
-                {"type": "server_changed", "id": request_id, "ok": False, "error": str(error)},
-            )
-
-
-async def _process_running(process_name: str) -> Optional[bool]:
-    try:
-        if os.name == "nt":
-            result = await asyncio.to_thread(
-                subprocess_run,
-                ["tasklist", "/FI", f"IMAGENAME eq {process_name}", "/NH"],
-                5,
-            )
-            return process_name.lower() in result.lower()
-        result = await asyncio.to_thread(subprocess_run, ["pgrep", "-f", process_name], 5)
-        return bool(result.strip())
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-
-def subprocess_run(command: List[str], timeout: int) -> str:
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
-    return result.stdout
-
-
-def _build_stream_app(hub: "EventHub") -> Any:
-    """Build the progress app without binding a port.
-
-    Kept apart from ``_start_stream_server`` so a test can inspect the route table
-    of the real app. The channel is deliberately read-only: no route accepts a
-    frame, so a web page open in the same browser cannot inject into the live
-    view through a plain POST that skips the CORS preflight.
-    """
-    from aiohttp import web
-
-    async def events(request: Any) -> Any:
-        try:
-            since = int(request.query.get("since", "0"))
-        except (TypeError, ValueError):
-            since = 0
-        response = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-        await response.prepare(request)
-        async with hub.subscribe(since) as queue:
-            await response.write(b": connected\n\n")
-            while True:
-                try:
-                    frame = await asyncio.wait_for(queue.get(), timeout=15)
-                except asyncio.TimeoutError:
-                    await response.write(b": ping\n\n")
-                    continue
-                except asyncio.CancelledError:
-                    raise
-                body = json.dumps(frame, ensure_ascii=False)
-                chunk = f"id: {frame['seq']}\nevent: {frame['event']}\ndata: {body}\n\n"
-                await response.write(chunk.encode("utf-8"))
-        return response
-
-    async def status(request: Any) -> Any:
-        # CORS so the extension popup (chrome-extension:// origin) can poll it.
-        return web.json_response(
-            {"version": BRIDGE_VERSION, **hub.snapshot()},
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    async def index(request: Any) -> Any:
-        # One-page live view: no build step, no dependency, just what /status and
-        # /events already expose, so "agent working" can be watched in a browser
-        # tab instead of tailing JSON in a terminal.
-        return web.Response(text=INDEX_HTML, content_type="text/html")
-
-    app = web.Application()
-    app.router.add_get("/", index)
-    app.router.add_get("/events", events)
-    app.router.add_get("/stream", events)
-    app.router.add_get("/status", status)
-    return app
-
-
-async def _start_stream_server(hub: "EventHub") -> Any:
-    """Plain HTTP side channel so progress can be watched while a call is still running.
-
-    GET /events (SSE, also /stream) replays the recent backlog then streams live frames;
-    GET /status gives a one-shot snapshot; GET / serves the one-page live view. Every
-    write is advisory - a dead reader can never fail a tool call.
-    """
-    from aiohttp import web
-
-    runner = web.AppRunner(_build_stream_app(hub), access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, STREAM_HOST, STREAM_PORT)
-    await site.start()
-    log(f"progress channel: http://{STREAM_HOST}:{STREAM_PORT}/ (live view), /events (SSE), /status")
-    return runner
 
 
 async def _serve_bridge(bridge_instance: "Bridge", port: int = PORT) -> Any:
@@ -1256,6 +875,11 @@ async def run() -> None:
             "The 'websockets' package is required. Install it with "
             f"'{sys.executable} -m pip install websockets'."
         )
+    if not EXTENSION_ORIGIN:
+        raise RuntimeError(
+            "Set ZS_EXTENSION_ID to the 32-character ID shown for this extension "
+            "at chrome://extensions before starting the bridge."
+        )
     bridge = Bridge()
     server = await _serve_bridge(bridge)
     listening_msg = f"listening on ws://127.0.0.1:{PORT}"
@@ -1266,12 +890,7 @@ async def run() -> None:
     except Exception:
         pass
     log(f"snapgent bridge v{BRIDGE_VERSION}")
-    log(f"{listening_msg} - load the extension and open a supported AI chat")
-    stream_runner = None
-    try:
-        stream_runner = await _start_stream_server(bridge.hub)
-    except Exception as error:  # never let the side channel stop the bridge
-        log(f"progress channel disabled: {type(error).__name__}: {error}")
+    log(f"{listening_msg} - load the extension and open Gemini in Chrome")
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
     async def _startup_then_monitor() -> None:
@@ -1294,8 +913,6 @@ async def run() -> None:
     finally:
         monitor_task.cancel()
         await asyncio.gather(monitor_task, return_exceptions=True)
-        if stream_runner is not None:
-            await stream_runner.cleanup()
         server.close()
         await server.wait_closed()
         await bridge.stop_servers()
@@ -1306,8 +923,8 @@ async def _monitor_servers(bridge: Bridge) -> None:
     failures: Dict[str, int] = {}
     next_try: Dict[str, float] = {}
 
-    def _state() -> Tuple[Tuple[str, bool], ...]:
-        return tuple(sorted((s.server_id, s.alive) for s in bridge.servers.values()))
+    def _state() -> Tuple[Tuple[str, bool, int], ...]:
+        return tuple(sorted((s.server_id, s.alive, len(s.tools)) for s in bridge.servers.values()))
 
     last_state = _state()
     while True:
@@ -1317,6 +934,11 @@ async def _monitor_servers(bridge: Bridge) -> None:
             if server.alive:
                 failures.pop(sid, None)
                 next_try.pop(sid, None)
+                if not server.tools:
+                    try:
+                        await server.refresh_tools(timeout=5)
+                    except (asyncio.TimeoutError, RuntimeError, OSError, ValueError):
+                        pass
                 continue
             if time.monotonic() < next_try.get(sid, 0.0):
                 continue

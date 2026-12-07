@@ -85,67 +85,12 @@ html.zs-light #zs-bar.zs-bar-anchored {
   border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 
-/* Per-site tuning. On Gemini the default system stack looked foreign next to
-   Google Sans, and weight 700 read heavy - match the host for a native feel.
-   DeepSeek is left exactly as-is (it already blends well). */
+/* Per-site tuning: match Gemini's Google Sans font for a native feel. */
 #zs-bar.zs-prov-gemini {
   font-family: "Google Sans Text", "Google Sans", Roboto, ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
 }
 #zs-bar.zs-prov-gemini #zs-action,
 #zs-bar.zs-prov-gemini #zs-state b { font-weight: 500; }
-
-/* ChatGPT's composer surface is a CSS grid. Its template was, until 2026-09:
-     "header header header" / "leading primary trailing" / ". footer ."
-   and is now the single-column
-     "eyebrow" / "controls" / "body"
-   The bar mounts inside it (see chatgpt.js barMount) and must claim the
-   full-width TOP row - with an area name the template does not define, grid
-   auto-places it into implicit tracks: measured live 2026-09 on the new
-   template, `grid-area: header` grew the 1-column grid to three columns
-   (220px / 0px / 420px), pushed the bar to a stray row at the bottom right of
-   the composer and collapsed the editor to zero width.
-   The name below is the CURRENT one; chatgpt.js barMount also sets it inline
-   from the live grid-template-areas, so a rename does not have to break this.
-   The bottom margin keeps it off the input row; the negative side margins let
-   it reach the card's padding edges so it reads as part of the composer, like
-   on DeepSeek. */
-/* Selector carries .zs-bar-inline.zs-bar-inside on purpose: the generic
-   `#zs-bar.zs-bar-inline.zs-bar-inside` rule above is more specific than a plain
-   `#zs-bar.zs-prov-chatgpt`, so the margin below was silently losing to it. */
-#zs-bar.zs-bar-inline.zs-bar-inside.zs-prov-chatgpt {
-  grid-area: eyebrow;
-  /* The bottom margin has to clear more than it looks: the input row's wrapper
-     carries -my-2.5, so its painted box starts 10px ABOVE its grid row. At 6px
-     the bar's separator line ended up 4px INSIDE that box - and therefore under
-     the "Agent is working…" cover, which sits exactly on it (measured live: bar
-     bottom 739.1, band top 735.1). 14px puts the line ~4px clear of the box, so
-     the separator stays visible while the agent runs. */
-  margin: 0 -8px 14px;
-  width: auto;
-  /* The card's corner radius is 28px and the bar sits flush with its top edge,
-     so the bar's outermost controls land inside the corner arc. With the
-     generic 16px padding the Discord button ended up 8px from the card edge and
-     7.3px from its top - its top-right corner falls OUTSIDE the rounded rect and
-     was being sliced off by the card's `overflow-clip` (measured live). 24px
-     puts both ends 16px in from the card edge, which clears the arc with room to
-     spare and keeps the controls clear of the left curve. Same problem, and same
-     fix, as the Meta AI rule below. */
-  padding-left: 24px;
-  padding-right: 24px;
-}
-/* The input row's wrapper carries -my-2.5, so its painted box overflows its grid
-   row by 10px top and bottom. The card only has 5px of vertical padding and
-   clips (overflow: clip), so with our header row added the placeholder text ran
-   into - and was sliced by - the card's bottom edge ("Agent is working…"). Give
-   the card enough bottom padding to clear that overhang, only while our bar is
-   inside it. */
-[class*="composer-surface"]:has(> #zs-bar.zs-prov-chatgpt) { padding-bottom: 12px; }
-
-/* Meta AI's composer card has a large corner radius (rounded-32 = 32px), so the
-   full-width anchored bar's left/right ends run under the curve - the controls
-   crowd the rounding. Inset the content by ~the
-   radius so both edges clear the corners cleanly. */
-#zs-bar.zs-bar-anchored.zs-prov-meta { padding-left: 30px; padding-right: 30px; }
 
 .zs-free {
   font-size: 9.5px; font-weight: 500; letter-spacing: 0.2px;
@@ -240,13 +185,6 @@ html.zs-light #zs-bar-hide:hover { background: rgba(0, 0, 0, 0.07); }
   box-shadow: 0 2px 12px rgba(99, 102, 241, 0.45);
 }
 #zs-action[data-kind="start"]:hover { filter: brightness(1.08); }
-/* Degraded start: Roblox is down but another MCP server is live. Amber to signal
-   "startable, but not the full setup" - distinct from the blue full-ready start. */
-#zs-action[data-kind="start-degraded"] {
-  background: linear-gradient(135deg, #d97706, #f59e0b); color: #fff; border-color: transparent;
-  box-shadow: 0 2px 12px rgba(217, 119, 6, 0.45);
-}
-#zs-action[data-kind="start-degraded"]:hover { filter: brightness(1.08); }
 #zs-action:disabled {
   background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.45);
   border-color: rgba(255, 255, 255, 0.10); box-shadow: none; cursor: not-allowed;
@@ -275,51 +213,7 @@ html.zs-light #zs-bar-hide:hover { background: rgba(0, 0, 0, 0.07); }
 }
 #zs-stop[data-state="stopping"]:hover { background: #eab308; }
 
-/* Target and model selectors follow the Snapgent header pill style. */
-.zs-target-wrap {
-  flex: none; position: relative; display: inline-flex; align-items: center;
-  height: 32px; padding: 0 10px 0 12px;
-  color: #d0d0d6; background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(234, 179, 8, 0.75); border-radius: 18px;
-}
-#zs-target {
-  appearance: none; -webkit-appearance: none;
-  max-width: min(130px, 30vw); padding: 0 16px 0 0;
-  color: inherit; background: transparent; border: 0; outline: 0;
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
-}
-#zs-target option { color: #1f2937; background: #fff; }
-#zs-target:disabled { opacity: 0.65; cursor: not-allowed; }
-#zs-target-btn {
-  max-width: min(130px, 30vw); padding: 0 16px 0 0;
-  color: inherit; background: transparent; border: 0; outline: 0;
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
-}
-#zs-target-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.4); outline-offset: 4px; border-radius: 6px; }
-
-/* MCP target dropdown: same shell as the Switch AI menu */
-#zs-target-menu {
-  position: fixed; z-index: 2147483647;
-  box-sizing: border-box;
-  width: min(220px, calc(100vw - 16px)); min-width: 0; overflow-y: auto;
-  padding: 0 0 6px;
-  background: #161618; color: #ececee;
-  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
-  font-size: 12px; animation: zs-pop 0.16s ease-out;
-  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.22) transparent;
-}
-#zs-target-menu[hidden] { display: none; }
-#zs-target-menu .zs-target-opt { width: 100%; }
-#zs-target-menu .zs-target-cur { cursor: default; }
-html.zs-light #zs-target-menu {
-  background: #ffffff; color: #1f2937; border-color: rgba(0, 0, 0, 0.1);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.18); scrollbar-color: rgba(0,0,0,0.25) transparent;
-}
-.zs-target-wrap svg { position: absolute; right: 8px; pointer-events: none; opacity: 0.65; }
-
-/* model switcher: names the current AI and opens the provider menu */
+/* Options button: opens the Gemini · VS Code menu */
 #zs-switch {
   flex: none; display: flex; align-items: center; gap: 5px;
   height: 32px; padding: 0 12px;
@@ -354,21 +248,20 @@ html.zs-light #zs-target-menu {
     text-overflow: ellipsis;
   }
   #zs-stop { height: auto; padding: 0 12px; border-radius: 18px; }
-  .zs-target-wrap, #zs-switch {
-    max-width: 38%;
+  #zs-switch {
+    max-width: 45%;
     min-width: 0;
     min-height: 36px;
     height: auto;
     padding-left: 9px;
     padding-right: 9px;
+    font-size: 11px;
   }
-  #zs-target { max-width: 100%; min-width: 0; font-size: 11px; }
-  #zs-switch { font-size: 11px; }
 }
 
 @media (max-width: 400px) {
   #zs-bar { gap: 5px; padding: 5px 6px; }
-  .zs-target-wrap, #zs-switch { max-width: 42%; }
+  #zs-switch { max-width: 50%; }
 }
 
 /* ── the "more" menu popover (right/bottom set inline) ────────────────────── */
@@ -415,46 +308,12 @@ html.zs-light #zs-menu::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.2); b
 }
 .zs-menu-note { font-size: 10.5px; color: #6b6b73; line-height: 1.45; margin: 0 0 9px; }
 
-/* AI sites: 3 columns side by side instead of one long vertical list */
-.zs-site-grid {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
-}
-.zs-site-grid .zs-site-opt { margin: 0; padding: 7px 8px; min-width: 0; }
-.zs-site-grid .zs-site-name { flex: 1; }
-.zs-site-grid .zs-site-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 400px) {
-  .zs-site-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-/* AI site rows: plain list, subtle surface on hover */
-.zs-site-opt {
-  width: 100%; box-sizing: border-box; margin: 1px 0; padding: 8px 10px;
-  min-height: 36px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  border: 0; border-radius: 7px; background: transparent;
-  color: #c8c8ce; font-size: 12.5px; font-weight: 500; cursor: pointer; text-align: left;
-  transition: background 0.13s ease;
-}
-button.zs-site-opt:hover { background: rgba(255, 255, 255, 0.06); }
-.zs-site-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.zs-site-name > span:first-child { color: #ededf0; font-weight: 600; }
-.zs-site-host {
-  font-size: 10px; font-weight: 400; color: #6b6b73; letter-spacing: 0.1px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.zs-site-go {
-  flex: none; font-size: 14px; color: #6b6b73;
-  opacity: 0; transform: translateX(-3px);
-  transition: opacity 0.13s ease, transform 0.13s ease;
-}
-button.zs-site-opt:hover .zs-site-go { opacity: 1; transform: translateX(0); }
-.zs-site-here { cursor: default; }
 .zs-site-badge {
   flex: none; font-size: 10px; font-weight: 500; color: #7a7a82;
   border: 1px solid rgba(255, 255, 255, 0.12); padding: 1px 7px; border-radius: 5px;
 }
 
-/* ── gear button + MCP settings popup ─────────────────────────────────────── */
+/* ── menu rows + toggles ──────────────────────────────────────────────────── */
 .zs-sec-label-row { display: flex; align-items: center; justify-content: space-between; }
 .zs-gear {
   border: 0; background: transparent; color: #9a9aa3; cursor: pointer;
@@ -508,11 +367,6 @@ button.zs-site-opt:hover .zs-site-go { opacity: 1; transform: translateX(0); }
 .zs-mcp-check:checked + .zs-mcp-toggle { background: #34d399; }
 .zs-mcp-check:checked + .zs-mcp-toggle::after { transform: translateX(15px); }
 .zs-mcp-check:focus-visible + .zs-mcp-toggle { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }
-/* Skills section in the Switch AI menu: dimmed row when the skill does not apply to the selected MCP target */
-.zs-skill-row { padding: 6px 4px; }
-.zs-skill-row.zs-skill-dim { opacity: 0.38; cursor: not-allowed; }
-.zs-skill-row.zs-skill-dim:hover { background: transparent; }
-.zs-skill-row.zs-skill-dim .zs-mcp-toggle { pointer-events: none; }
 html.zs-light .zs-mcp-pop-card { background: #ffffff; color: #1f2937; border-color: rgba(0, 0, 0, 0.1); }
 html.zs-light .zs-mcp-pop-head, html.zs-light .zs-mcp-row-name { color: #111827; }
 html.zs-light .zs-mcp-pop-head { border-bottom-color: rgba(0, 0, 0, 0.07); }
@@ -763,179 +617,16 @@ div[contenteditable].zs-typing {
    the end-of-stream markdown settle, once again when the next turn is sent),
    wiping any per-element .zs-tool-hide class - the raw command flashes until
    the next sweep. <message-content> itself keeps its identity through those
-   re-renders (validated live, 2026-06), so the provider marks IT with
-   .zs-cmd-mask and this rule keeps every recreated code-block hidden with no
-   flash. Inert on DeepSeek (no such elements). */
+   re-renders, so the provider marks IT with .zs-cmd-mask and this rule keeps
+   every recreated code-block hidden with no flash. */
 message-content.zs-cmd-mask code-block { display: none !important; }
-/* ChatGPT (React): React re-creates the <pre> code blocks inside a reply on
-   every token, wiping any per-element .zs-tool-hide class. The .markdown
-   container keeps its identity, so the provider marks IT with .zs-cmd-mask and
-   this rule keeps every recreated <pre> hidden with no flash. Inert elsewhere. */
-.markdown.zs-cmd-mask pre { display: none !important; }
-/* ChatGPT 2026-11: a fenced block is a CARD (CodeBlock-*) whose header row shows
-   the language label ("</> JSON") and copy/expand buttons; the <pre> is inside
-   it. Hiding only the <pre> left an empty grey "JSON" card sitting above our
-   chip - the turn looked blank/frozen even though the payload was masked. Mask
-   the card too, on BOTH assistant containers (the .markdown one and the newer
-   [data-markdown-text-style="assistant-message"]), so a re-created card stays
-   hidden with no flash. Inert on other providers. */
-.markdown.zs-cmd-mask div[class*="CodeBlock-"],
-.markdown.zs-cmd-mask div[class*="InlineCodePane-"],
-[data-markdown-text-style="assistant-message"].zs-cmd-mask div[class*="CodeBlock-"],
-[data-markdown-text-style="assistant-message"].zs-cmd-mask div[class*="InlineCodePane-"],
-[data-markdown-text-style="assistant-message"].zs-cmd-mask pre { display: none !important; }
-/* ChatGPT, UNFENCED command block: when the model writes ###LUA###…###END_LUA###
-   as plain prose instead of a fenced block, the renderer splits it into dozens of
-   sibling <p>/<pre> nodes (seen live 2026-08: 68 of them for a 208-line payload).
-   The rule above only re-hides recreated <pre>, so the <p> half of that range
-   would flash on every token. The provider adds this class only when the range
-   covers the whole reply, i.e. the message IS the command. */
-.markdown.zs-cmd-mask-all > *:not(.zs-chip) { display: none !important; }
-/* GLM / Z.ai (Svelte): the reply's markdown subtree is recreated on stream
-   updates and on the next send, wiping any per-element .zs-tool-hide class. The
-   reply root (.chat-assistant) keeps its identity, so the provider marks IT with
-   .zs-cmd-mask and this rule keeps every recreated code-block wrapper (a
-   rounded-xl box carrying a copy-code button) hidden with no flash. Inert
-   elsewhere. */
-.chat-assistant.zs-cmd-mask div[class*="rounded-xl"]:has(.copy-code-button) { display: none !important; }
-/* Kimi (Vue): the reply's markdown subtree is recreated on stream updates,
-   wiping any per-element .zs-tool-hide class. The assistant turn
-   (.segment-assistant) keeps its identity, so the provider marks IT with
-   .zs-cmd-mask and this rule keeps every recreated fenced-code wrapper
-   (.segment-code) hidden with no flash. Inert elsewhere. */
-.segment-assistant.zs-cmd-mask .segment-code { display: none !important; }
-/* Qwen (React + Ant Design): the reply markdown subtree is recreated on stream
-   updates. The assistant turn (.qwen-chat-message-assistant) keeps its identity,
-   so the provider marks IT with .zs-cmd-mask and this rule re-hides recreated
-   Monaco code blocks (pre.qwen-markdown-code) with no flash. Inert elsewhere. */
-.qwen-chat-message-assistant.zs-cmd-mask pre.qwen-markdown-code { display: none !important; }
-/* Arena (arena.ai, React): React recreates the reply's rendered code subtree on
-   stream settle and on the next send, wiping any per-element .zs-tool-hide class.
-   The assistant turn <div> keeps its identity (the chip is anchored at item
-   level), so the provider marks IT with .zs-cmd-mask and this rule keeps every
-   recreated fenced-code wrapper (a .not-prose box holding a <pre>) hidden with no
-   flash. Inert elsewhere. */
-.zs-cmd-mask div.not-prose:has(pre) { display: none !important; }
-
-/* Meta AI (www.meta.ai, React): React recreates the reply's rendered code subtree
-   on stream settle and on the next send, wiping any per-element .zs-tool-hide
-   class. The assistant-message body keeps its identity (the chip is anchored at
-   item level), so the provider marks IT with .zs-cmd-mask and this rule keeps
-   every recreated command wrapper (the .ur-code-block that holds either the JSON
-   viewer widget or a plain <pre>) hidden with no flash. Inert elsewhere. */
-.zs-cmd-mask .ur-code-block { display: none !important; }
-
-/* Meta AI whole-turn chips (result / sys) alignment. A whole:true chip is pinned
-   as a direct child of the TURN ROOT, but Meta's turn root is FULL width (~1608px)
-   while the reply body lives in a nested `mx-auto max-w-3xl` (768px) centered
-   column. So a result chip's collapsible body stretched the chip to the full page
-   width, and the "Starting Up" sys chip sat at the raw page-left edge - neither
-   lined up with the tool chip (which anchors inside that centered column). Re-seat
-   whole chips onto the same 768px column: push the left edge in by the column's
-   own centering offset and cap the width to the column. `max()` keeps it sane on
-   narrow viewports where the column is full-width. */
-html.zs-site-meta .zs-hidden > .zs-chip {
-  margin-left: max(0px, calc((100% - 768px) / 2));
-  max-width: 768px;
-}
-
-/* Qwen (Ant Design) renders its model / thinking-mode select popup AND the
-   composer "+" attachment menu (Upload attachment / Deep Research / Create
-   image / Web Dev / Slides / More) at z-index 1050-1150 - far below #zs-root
-   (2147483600) - so the snapgentV3 bar covered the bottom of whichever menu was
-   open (reported live: the "+" menu's "More" row and the bar's own "Tools"
-   toggle drew on top of each other). Both popups are portalled to <body>, so
-   raising their z-index above the bar lifts them back on top. Inert when a
-   menu is closed (Ant adds .ant-select-dropdown-hidden / removes the node). */
-.qwen-select-dropdown,
-.mode-select-dropdown { z-index: 2147483646 !important; }
-
-/* Qwen's model list has an "Expand more models" fly-out submenu (the Qwen3.6
-   family etc.) rendered as a SEPARATE body-portalled `.ant-dropdown` at z-index
-   1050 - NOT the `.qwen-select-dropdown` above - so the snapgentV3 bar drew on
-   top of it (reported live: the bar's "Start Roblox agent" row covered the
-   Qwen3.6-Max-Preview description). Scoped with :has() to the dropdown that
-   actually holds model rows, so unrelated Ant dropdowns/tooltips are untouched. */
-.ant-dropdown:has([class*="model-item"]) { z-index: 2147483646 !important; }
-
-/* Kimi (Naive UI) portals its popovers - the model picker (K2.6 Instant /
-   Thinking / Agent / Swarm), the composer "+" toolkit menu (Add files &
-   photos / Presets / Plugins / Skills / Web search), and that same button's
-   OWN hover tooltip ("Add files & photos…") - into a
-   .v-binder-follower-container at z-index ~20-2001, far below #zs-root
-   (2147483600) - so the snapgentV3 bar/pill covered the open menu/tooltip
-   (reported live: opening "+", or just hovering it, while the agent was
-   working drew the "unstable" pill and composer cover through it). Lift the
-   container above the bar. :has scopes this to those known popovers
-   specifically so other Naive tooltips/popovers on the page keep their normal
-   stacking. */
-.v-binder-follower-container:has(.models-popover),
-.v-binder-follower-container:has(.toolkit-popover),
-.v-binder-follower-container:has(.toolkit-tooltip),
-.v-binder-follower-container:has(.model-tooltip) { z-index: 2147483646 !important; }
-
-/* Kimi's OWN lightweight tooltip system (not Naive UI) - e.g. the send button's
-   "Please enter your question" and the model-picker's hover tooltip - renders
-   as a body-level .kimi-tooltip at z-index 20, same problem as the Naive
-   popovers above. Inactive instances (one per icon button, e.g. every "Copy"
-   button) sit at opacity:0 permanently, so raising every .kimi-tooltip's
-   z-index is safe - it only matters once the active one's opacity flips to 1. */
-.kimi-tooltip { z-index: 2147483646 !important; }
-
-/* GLM / Z.ai (bits-ui floating library) portals its composer-toolbar popovers -
-   the Search / Advanced Search hover card, and similar tooltips/dropdowns - into
-   a [data-bits-floating-content-wrapper] at z-index ~9999, far below #zs-root
-   (2147483600), so the snapgentV3 bar sat in front of them (the popover appeared
-   "behind" the bar on hover). The wrapper is the positioned/stacking element, so
-   lifting it above the bar fixes every bits-ui popover anchored near the bar. */
-[data-bits-floating-content-wrapper] { z-index: 2147483646 !important; }
 
 /* Gemini (Angular Material) portals its composer "+" menu (Import files /
    Create image / Canvas / Deep Research…) and its other dialogs into a single
    body-level .cdk-overlay-container at z-index 1000 - far below #zs-root
-   (2147483600) / #zs-unstable (2147483601). The snapgentV3 bar and its
-   floating "unstable" pill sat OVER the open menu (reported live: opening "+"
-   while the agent was working drew the pill straight through the menu).
+   (2147483600) / #zs-unstable (2147483601).
    Lift the whole overlay container above every snapgentV3 surface. */
 .cdk-overlay-container { z-index: 2147483646 !important; }
-
-/* DeepSeek (its own "ds-" design system) portals tooltips and popovers - e.g.
-   the "Think before responding…" tooltip on the DeepThink pill - into a
-   body-level .ds-floating-container at z-index 1024, far below #zs-root
-   (2147483600) and #zs-input-cover (2147483500). While the composer cover sits
-   over the input during agent activity, it visually covered the tooltip
-   (reported live: hovering DeepThink while the agent was working showed the
-   tooltip clipped/behind the bar). Lift every DeepSeek floating portal above
-   snapgentV3's own overlays. */
-.ds-floating-container { z-index: 2147483646 !important; }
-
-/* Arena (Radix UI) portals its header dropdowns - the model picker and the
-   conversation-mode select - into a [data-radix-popper-content-wrapper] at
-   z-index ~50, far below #zs-root (2147483600). The model list is tall enough to
-   reach down into the anchored bar's band, so its lower entries sat behind the
-   bar. Lift every Radix popper above the bar. (Radix DIALOGS are handled
-   separately: arena.js overlayBlocking() hides the bar while one is open.) */
-[data-radix-popper-content-wrapper] { z-index: 2147483646 !important; }
-
-/* Arena: a tool-call chip normally lands inside a turn wrapper classed
-   `mx-auto max-w-[800px] w-full`, matching the ~800px centered column every
-   other message reads in. When Arena instead renders that SAME command turn
-   as its "Max" two-model A/B comparison (validated live: e.g. minimax-m3 vs
-   gpt-5.5 both drafting the same tool call), the turn hosting the chip loses
-   that wrapper - it is just `w-full`, uncapped - so the chip stretched to the
-   FULL comparison width instead of the narrow message column, breaking the
-   visual rhythm (a near-full-width chip sandwiched between normal ~800px-wide
-   ones). Centering it read worse than expected (floats in empty space, no
-   visual tie to either candidate) - left-align it instead, inset by the same
-   1rem (`pl-4`) the candidate panels themselves use, so its left edge lines up
-   with the candidate cards' left edge instead of the turn's raw edge.
-   `:not(.mx-auto)` scopes this to exactly the carousel-hosted case; every
-   normal turn is untouched. */
-ol.flex-col-reverse > div.w-full:not(.mx-auto) > .zs-chip {
-  max-width: 800px;
-  margin-left: 1rem;
-  margin-right: auto;
-}
 
 /* Chips read as one calm family: a neutral surface for every tool. Category no
    longer paints a colour (that rainbow was the clutter); only STATE carries a
@@ -975,24 +666,6 @@ ol.flex-col-reverse > div.w-full:not(.mx-auto) > .zs-chip {
 }
 .zs-chip-tx { color: #fde68a; }
 .zs-chip-cv { color: #eab308; opacity: 0.75; }
-
-/* Outer box around an injected result chip (ChatGPT): same yellow / black theme.
-   Scoped with :has(.zs-chip) so the user's own typed bubbles keep ChatGPT's look. */
-html.zs-site-chatgpt .zs-hidden:has(.zs-chip),
-html.zs-site-chatgpt .user-message-bubble-color:has(.zs-chip),
-html.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-chip) {
-  background: rgba(20, 17, 8, 0.96) !important;
-  border: 1px solid rgba(234, 179, 8, 0.55) !important;
-  border-radius: 14px !important;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-}
-html.zs-light.zs-site-chatgpt .zs-hidden:has(.zs-chip),
-html.zs-light.zs-site-chatgpt .user-message-bubble-color:has(.zs-chip),
-html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:has(.zs-chip) {
-  background: rgba(255, 248, 225, 0.95) !important;
-  border-color: rgba(180, 130, 10, 0.55) !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-}
 
 .zs-chip-head {
   display: flex; align-items: center; gap: 9px;
@@ -1064,85 +737,6 @@ html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:
 }
 /* scroll by exactly one tile → last frame == first frame → seamless loop */
 @keyframes zs-shimmer { from { background-position: 0 0; } to { background-position: 210px 0; } }
-
-/* Claude-style tool card (ChatGPT): a full-width row, not a small pill. The
-   reference is Claude's `run_command   command: bash · 39.0s` card - ring
-   spinner on the left, bold tool name, monospace argument summary, chevron on
-   the far right. Width is pinned to the reading column (768px) instead of
-   hugging the label so long argument summaries are actually readable. */
-html.zs-site-chatgpt .zs-chip {
-  width: 100%;
-  max-width: 100%;
-  border-radius: 12px;
-}
-html.zs-site-chatgpt .zs-chip-head { gap: 10px; padding: 9px 14px; }
-html.zs-site-chatgpt .zs-chip-tx { font-size: 13.5px; font-weight: 650; }
-html.zs-site-chatgpt .zs-chip-dt { font-size: 12px; opacity: 0.55; margin-left: 4px; }
-/* ring spinner in the accent, same shape as Claude's: a thin circle with one
-   lit quarter turning. Bigger than the generic 12px pill spinner so it reads
-   at a glance on the full-width card. */
-html.zs-site-chatgpt .zs-chip.run .zs-spin {
-  width: 13px; height: 13px;
-  border-color: rgba(234, 179, 8, 0.22);
-  border-top-color: #eab308;
-}
-html.zs-light.zs-site-chatgpt .zs-chip.run .zs-spin {
-  border-color: rgba(161, 98, 7, 0.22);
-  border-top-color: #a16207;
-}
-
-/* Injected RESULT → sit in the user's blue bubble.
-   ChatGPT delivers the tool feedback AS a user message, so hiding it and
-   painting a standalone dark card made the result read as the assistant's own
-   text floating in the middle of the column. The user asked for it to follow
-   the blue user bubble ("resultnya kalo bisa ikut di bubble biru user",
-   2026-11-18): right-align it, cap it to the user bubble width and paint it
-   with the bubble surface, so a request and its result read as one exchange. */
-html.zs-site-chatgpt .zs-chip.result {
-  width: fit-content;
-  max-width: min(100%, var(--user-chat-width, 72%));
-  margin-left: auto;
-  margin-right: 0;
-  border-radius: 18px;
-  background: #e8f3fe;
-  border-color: rgba(15, 60, 110, 0.10);
-  color: #10233a;
-  box-shadow: none;
-}
-html.zs-site-chatgpt .zs-chip.result:hover { background: #dfeefc; border-color: rgba(15, 60, 110, 0.16); }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-tx { color: #0b3b6f; }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-dt { color: #33506e; opacity: 0.75; }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-ic { color: #1c5fa8; }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-cv { color: #33506e; }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-body { background: rgba(255, 255, 255, 0.55); }
-html.zs-site-chatgpt .zs-chip.result .zs-chip-body pre { color: #10233a; }
-
-/* Dark mode. ChatGPT flags it on <html data-theme="dark"> (NOT a .dark class -
-   measured live 2026-11-18: htmlCls was just "chatgpt-theme zs-site-chatgpt"
-   while the page was black), and its own user bubble is #173e76 on #000. The
-   result rides THAT surface: a #2f2f2f card on black washed out completely
-   ("kalo darkmode kadang ga keliatan"). */
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result,
-html.zs-site-chatgpt.dark .zs-chip.result {
-  background: #173e76;
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f6fafe;
-  box-shadow: none;
-}
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result:hover,
-html.zs-site-chatgpt.dark .zs-chip.result:hover { background: #1d4d90; border-color: rgba(255, 255, 255, 0.26); }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-tx,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-tx { color: #eaf2ff; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-dt,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-dt { color: #cfe0ff; opacity: 0.85; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-ic,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-ic { color: #cfe0ff; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-cv,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-cv { color: #cfe0ff; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-body,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-body { background: rgba(0, 0, 0, 0.22); }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip.result .zs-chip-body pre,
-html.zs-site-chatgpt.dark .zs-chip.result .zs-chip-body pre { color: #f6fafe; }
 
 /* motion: the card slides in once when it is first created, and the state icon
    pops when the run settles (done/err). The chip is rebuilt on nearly every
@@ -1368,8 +962,7 @@ html.zs-light #zs-state { color: #4b5563; }
 html.zs-light #zs-state b { color: #4f46e5; }
 html.zs-light #zs-state.zs-state-warn { color: #b91c1c; }
 html.zs-light #zs-bar.tone-active #zs-state b { color: #059669; }
-html.zs-light #zs-switch,
-html.zs-light .zs-target-wrap {
+html.zs-light #zs-switch {
   background: rgba(0, 0, 0, 0.05); color: #4b5563;
   border-color: rgba(180, 130, 10, 0.55);
 }
@@ -1428,63 +1021,3 @@ html.zs-light #zs-set-save:hover,
 html.zs-light #zs-mcp-add:hover { background: rgba(0, 0, 0, 0.09); }
 html.zs-light #zs-set-status,
 html.zs-light #zs-mcp-status { color: #6b7280; }
-
-/* ── ChatGPT tool card: readable in BOTH themes (2026-11-18) ───────────────
-   The generic chip theme is amber-on-black, tuned for the dark bars other
-   sites have. On ChatGPT it was measured as #fde68a on rgba(14,12,6,.92) with
-   the argument summary inheriting #ece6cf at 55% opacity - a smudge on the
-   black canvas - while the light column got the same amber ink on white.
-   Give the card a neutral surface and let STATE colour the icon instead:
-   done = green tick, err = red, run = the accent ring spinner. Appended last
-   on purpose (plus :not(.result)) so it outranks the per-site light/dark
-   blocks above without touching them. */
-html.zs-site-chatgpt .zs-chip:not(.result) {
-  background-color: #f7f7f8;
-  border-color: rgba(0, 0, 0, 0.09);
-  color: #26272b;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-}
-html.zs-site-chatgpt .zs-chip:not(.result):hover {
-  background-color: #f1f1f3;
-  border-color: rgba(0, 0, 0, 0.16);
-}
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-tx { color: #1f2023; }
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-dt { color: #5f6368; opacity: 1; }
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-ic { color: #6b7280; }
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-cv { color: #6b7280; }
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-body { background-color: rgba(0, 0, 0, 0.035); }
-html.zs-site-chatgpt .zs-chip:not(.result) .zs-chip-body pre { color: #26272b; }
-html.zs-site-chatgpt .zs-chip:not(.result).done .zs-chip-ic { color: #16a34a; }
-html.zs-site-chatgpt .zs-chip:not(.result).err .zs-chip-ic { color: #dc2626; }
-html.zs-site-chatgpt .zs-chip:not(.result).err { border-color: rgba(220, 38, 38, 0.35); }
-
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result),
-html.zs-site-chatgpt.dark .zs-chip:not(.result) {
-  background-color: #212121;
-  border-color: rgba(255, 255, 255, 0.10);
-  color: #ececec;
-  box-shadow: none;
-}
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result):hover,
-html.zs-site-chatgpt.dark .zs-chip:not(.result):hover {
-  background-color: #2a2a2a;
-  border-color: rgba(255, 255, 255, 0.20);
-}
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-tx,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-tx { color: #ececec; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-dt,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-dt { color: #b4b4b4; opacity: 1; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-ic,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-ic { color: #9aa0a6; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-cv,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-cv { color: #9aa0a6; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-body,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-body { background-color: rgba(0, 0, 0, 0.25); }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result) .zs-chip-body pre,
-html.zs-site-chatgpt.dark .zs-chip:not(.result) .zs-chip-body pre { color: #ececec; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).done .zs-chip-ic,
-html.zs-site-chatgpt.dark .zs-chip:not(.result).done .zs-chip-ic { color: #5cbf9a; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err .zs-chip-ic,
-html.zs-site-chatgpt.dark .zs-chip:not(.result).err .zs-chip-ic { color: #ef6b6b; }
-html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err,
-html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68, 68, 0.45); }

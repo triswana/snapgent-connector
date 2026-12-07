@@ -59,16 +59,7 @@ ok("tool-run branch no longer pushes its detail onto the cover",
 ok("command-streaming branch no longer pushes tokens onto the cover",
   !/ui\.setCoverDetail\(`~/.test(src));
 
-// ── 6. Claude-style full-width card + motion (report 2026-11-18) ───────────
-// The user compared the two screenshots: Claude renders one full-width card
-// ("run_command   command: bash · 39.0s"), Snapgent rendered a 96px pill with
-// only the tool name. These pins keep the card full-width and animated.
-ok("ChatGPT chip is full width, not a hugging pill",
-  /html\.zs-site-chatgpt \.zs-chip \{[^}]*width: 100%/.test(css));
-ok("argument summary keeps a readable size on the wide card",
-  /html\.zs-site-chatgpt \.zs-chip-dt \{[^}]*font-size: 12px/.test(css));
-ok("running chip gets the accent ring spinner",
-  /html\.zs-site-chatgpt \.zs-chip\.run \.zs-spin \{[^}]*border-top-color: #eab308/.test(css));
+// ── 6. Entrance & settled motion ───────────────────────────────────────────
 ok("entrance animation is defined and applied once",
   /@keyframes zs-chip-in/.test(css) &&
   /chip\.classList\.add\("zs-chip-enter"\)/.test(src) &&
@@ -113,35 +104,7 @@ ok("entrance animation is gated by the turn, not by element freshness",
 ok("recycled turns drop the animation stamp with the rest",
   /delete item\.dataset\.zanim/.test(src));
 
-// ── 9. Injected result reads as the user's blue bubble ─────────────────────
-// The injected feedback arrives AS a user message; a separate dark card in the
-// middle of the column read as the assistant talking. Right-align it on the
-// bubble surface and cap it to the user bubble width.
-ok("result chip is right-aligned and capped to the user bubble width",
-  /html\.zs-site-chatgpt \.zs-chip\.result \{[^}]*margin-left: auto/.test(css) &&
-  /html\.zs-site-chatgpt \.zs-chip\.result \{[^}]*max-width: min\(100%, var\(--user-chat-width, 72%\)\)/.test(css));
-ok("result chip uses the blue bubble surface, light and dark",
-  /html\.zs-site-chatgpt \.zs-chip\.result \{[^}]*background: #e8f3fe/.test(css) &&
-  /html\.zs-site-chatgpt\[data-theme="dark"\] \.zs-chip\.result[^{]*\{[^}]*background: #173e76/.test(css));
-
-// ── 10. The command card reads in BOTH themes ──────────────────────────────
-// Measured dark: #fde68a label on rgba(14,12,6,.92) with the argument summary
-// at 55% opacity (#ece6cf) - a smudge on ChatGPT's black canvas - and the same
-// amber ink on the light column.
-ok("command card has a neutral light surface",
-  /html\.zs-site-chatgpt \.zs-chip:not\(\.result\) \{[^}]*background-color: #f7f7f8/.test(css));
-ok("command card has a neutral dark surface",
-  /html\.zs-site-chatgpt\[data-theme="dark"\] \.zs-chip:not\(\.result\)[^{]*\{[^}]*background-color: #212121/.test(css));
-ok("argument summary is fully opaque and legible in both themes",
-  /html\.zs-site-chatgpt \.zs-chip:not\(\.result\) \.zs-chip-dt \{[^}]*color: #5f6368; opacity: 1/.test(css) &&
-  /\[data-theme="dark"\] \.zs-chip:not\(\.result\) \.zs-chip-dt,[^}]*color: #b4b4b4; opacity: 1/.test(css));
-ok("state colour moves to the icon (done green, err red) in both themes",
-  /\.zs-chip:not\(\.result\)\.done \.zs-chip-ic \{ color: #16a34a/.test(css) &&
-  /\.zs-chip:not\(\.result\)\.err \.zs-chip-ic \{ color: #dc2626/.test(css) &&
-  /\.zs-chip:not\(\.result\)\.done \.zs-chip-ic \{ color: #5cbf9a/.test(css) &&
-  /\.zs-chip:not\(\.result\)\.err \.zs-chip-ic \{ color: #ef6b6b/.test(css));
-
-// ── 11. In-place repaint: no blink, visible tick, expandable card ──────────
+// ── 9. In-place repaint: no blink, visible tick, expandable card ──────────
 // Report 2026-11-18: "icon loading masih ngeblink2, icon pas command selesai ga
 // muncul, pas di klik uncollapse ga ke buka". All three came from the same root:
 // chip.innerHTML was rebuilt on every sweep ~4x/s, so (a) the spinner restarted,
@@ -177,9 +140,6 @@ ok("the re-derived body reaches toolBox so the chevron is created",
   /this\.toolBox\(item, nm, phase, detail, false, chipBody, cat\)/.test(src));
 ok("an already painted body (live tool output) is never overwritten",
   /const preNow = chipNow && chipNow\.querySelector\("\.zs-chip-body pre"\)/.test(src));
-ok("the chevron is themed in both ChatGPT themes",
-  /\.zs-chip:not\(\.result\) \.zs-chip-cv \{ color: #6b7280/.test(css) &&
-  /\[data-theme="dark"\] \.zs-chip:not\(\.result\) \.zs-chip-cv,[^}]*color: #9aa0a6/.test(css));
 // The site replaces the turn's subtree on unrelated updates, so the chip NODE
 // (and its `open` class) is thrown away ~1s after the user expanded it. Mirror
 // the decision on the turn element, which survives that churn.

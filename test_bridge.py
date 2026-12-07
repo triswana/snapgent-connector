@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import importlib.util
 import json
 import socket
 import sys
@@ -57,6 +56,13 @@ MOCK_SLOW_MCP = "import time\n" + MOCK_MCP.replace(
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._originless_patch = patch.object(bridge, "ALLOW_ORIGINLESS", True)
+        self._originless_patch.start()
+
+    def tearDown(self):
+        self._originless_patch.stop()
+
     @contextlib.asynccontextmanager
     async def _ws_client(self, root, script):
         mock_path = root / "mock_mcp.py"
@@ -494,80 +500,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(second["text"], "slow")
 
     @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
-    async def test_disconnect_finalises_a_running_tool_call(self):
-        # Regression: handle_client cancels pending request tasks when the socket
-        # drops. _call_tool() used to call hub.end() only on its normal path, so a
-        # cancelled call left its busy entry behind and /status kept reporting a
-        # tool that was no longer running. Every begun call must end exactly once.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            mock_path = root / "mock_mcp.py"
-            mock_path.write_text(MOCK_SLOW_MCP, encoding="utf-8")
-            config_path = root / "config.json"
-            config_path.write_text(
-                json.dumps(
-                    {"mcpServers": {"mock": {"command": sys.executable, "args": [str(mock_path)], "env": {}}}}
-                ),
-                encoding="utf-8",
-            )
-            manager = bridge.Bridge()
-            with patch.object(bridge, "CONFIG_PATH", config_path):
-                await manager.start_servers()
-                try:
-                    async with bridge.websockets.serve(
-                        manager.handle_client, "127.0.0.1", 0, max_size=None
-                    ) as server:
-                        port = server.sockets[0].getsockname()[1]
-                        client = await bridge.websockets.connect(f"ws://127.0.0.1:{port}", max_size=None)
-                        try:
-                            await client.recv()  # initial "connected" message
-                            await client.send(
-                                json.dumps(
-                                    {
-                                        "id": 77,
-                                        "type": "call_tool",
-                                        "name": "echo",
-                                        "arguments": {"message": "blocked", "delay": 30},
-                                        "timeout": 60000,
-                                    }
-                                )
-                            )
-                            loop = asyncio.get_running_loop()
-                            deadline = loop.time() + 10
-                            while manager.hub.snapshot()["queue"] == 0:
-                                self.assertLess(loop.time(), deadline, "the tool call never started")
-                                await asyncio.sleep(0.02)
-                            self.assertEqual(
-                                [row["tool"] for row in manager.hub.snapshot()["busy"]], ["echo"]
-                            )
-                            # Dropping the socket is what makes handle_client cancel
-                            # the in-flight task - the path that used to leak.
-                            await client.close()
-                            deadline = loop.time() + 10
-                            while manager.hub.snapshot()["queue"]:
-                                self.assertLess(loop.time(), deadline, "busy entry was never cleared")
-                                await asyncio.sleep(0.02)
-                            ends = [
-                                frame
-                                for frame in manager.hub._recent
-                                if frame["event"] == "tool_end" and frame.get("id") == 77
-                            ]
-                            self.assertEqual(len(ends), 1, "exactly one terminal event per call")
-                            self.assertFalse(ends[0]["ok"])
-                            self.assertEqual(ends[0]["error"], "cancelled")
-                            starts = [
-                                frame
-                                for frame in manager.hub._recent
-                                if frame["event"] == "tool_start" and frame.get("id") == 77
-                            ]
-                            self.assertEqual(len(starts), 1)
-                        finally:
-                            # close() is idempotent: the normal path already closed it.
-                            await client.close()
-                finally:
-                    await manager.stop_servers()
-
-    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
     async def test_large_tool_result_over_websocket(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             async with self._ws_client(Path(temp_dir), MOCK_MCP) as client:
@@ -615,105 +547,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await server.stop()
 
-    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
-    async def test_stream_frame_is_relayed_without_a_reply(self):
-        # A progress frame is advisory: the bridge must publish it and stay silent.
-        # Replying would make the extension mistake a progress frame for a result.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            async with self._ws_client(root, MOCK_MCP) as client:
-                await client.send(json.dumps({
-                    "type": "stream",
-                    "frame": {"phase": "tool_loading", "tool": "echo", "id": "call-1"},
-                }))
-                with self.assertRaises(asyncio.TimeoutError):
-                    await asyncio.wait_for(client.recv(), timeout=0.5)
-
-    async def test_event_hub_publishes_start_and_end(self):
-        hub = bridge.EventHub()
-        # A bare advisory frame must not make the bridge look busy.
-        hub.publish("stream", phase="tool_loading", tool="echo")
-        self.assertEqual(hub.snapshot()["queue"], 0)
-        hub.begin("call-2", "echo", server="mock")
-        busy = hub.snapshot()
-        self.assertEqual(busy["queue"], 1)
-        self.assertEqual(busy["busy"][0]["tool"], "echo")
-        # The live view needs an age it can print without clock math of its own.
-        self.assertIn("elapsed_ms", busy["busy"][0])
-        self.assertGreaterEqual(busy["busy"][0]["elapsed_ms"], 0)
-        hub.end("call-2", ok=True, chars=4)
-        self.assertEqual(hub.snapshot()["queue"], 0)
-        events = [frame["event"] for frame in hub._recent]
-        self.assertIn("tool_start", events)
-        self.assertIn("tool_end", events)
-        end_frame = [f for f in hub._recent if f["event"] == "tool_end"][0]
-        self.assertGreaterEqual(end_frame["ms"], 0)
-        self.assertTrue(end_frame["ok"])
-        # chars/4 estimate so "how many tokens did this call get" is answerable
-        # from the event alone.
-        self.assertEqual(end_frame["tok"], 1)
-        # An explicit tok (from the page, which knows the streamed length) wins.
-        hub.begin("call-3", "echo")
-        hub.end("call-3", ok=True, chars=400, tok=140)
-        self.assertEqual([f for f in hub._recent if f.get("id") == "call-3"][-1]["tok"], 140)
-
-    def test_live_view_is_self_contained(self):
-        # The dashboard is served from the stream port, so it must not depend on
-        # any external asset or build step - only the endpoints this file exposes.
-        html = bridge.INDEX_HTML
-        self.assertIn("new EventSource('/events')", html)
-        self.assertIn("fetch('/status'", html)
-        self.assertIn("elapsed_ms", html)
-
-    @unittest.skipIf(importlib.util.find_spec("aiohttp") is None, "aiohttp package is not installed")
-    async def test_stream_channel_is_read_only(self):
-        # `/push` was new in the previous change and accepted any local POST, so a
-        # web page could inject frames into the live view without a CORS preflight.
-        # Nothing in the extension used it. Pin the behaviour on a real server:
-        # the old route answers 404 and nothing gets published.
-        from aiohttp import ClientSession, web
-
-        hub = bridge.EventHub()
-        runner = web.AppRunner(bridge._build_stream_app(hub), access_log=None)
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        port = site._server.sockets[0].getsockname()[1]
-        try:
-            async with ClientSession() as session:
-                async with session.post(
-                    f"http://127.0.0.1:{port}/push", json={"event": "tool_start", "tool": "echo"}
-                ) as response:
-                    self.assertEqual(response.status, 404)
-                async with session.get(f"http://127.0.0.1:{port}/status") as response:
-                    self.assertEqual(response.status, 200)
-                    snapshot = await response.json()
-            self.assertEqual(snapshot["version"], bridge.BRIDGE_VERSION)
-        finally:
-            await runner.cleanup()
-        # The rejected POST published nothing.
-        self.assertEqual(hub.snapshot()["queue"], 0)
-        self.assertEqual(list(hub._recent), [])
-
-    @unittest.skipIf(importlib.util.find_spec("aiohttp") is None, "aiohttp package is not installed")
-    async def test_stream_server_starts_and_serves_status(self):
-        from aiohttp import ClientSession
-
-        hub = bridge.EventHub()
-        with patch.object(bridge, "STREAM_PORT", 0):
-            runner = await bridge._start_stream_server(hub)
-        try:
-            site = next(iter(runner.sites))
-            port = site._server.sockets[0].getsockname()[1]
-            async with ClientSession() as session:
-                async with session.get(f"http://127.0.0.1:{port}/status") as response:
-                    self.assertEqual(response.status, 200)
-                    status = await response.json()
-            self.assertEqual(status["version"], bridge.BRIDGE_VERSION)
-            self.assertEqual(status["queue"], 0)
-        finally:
-            await runner.cleanup()
-
     def test_bridge_version_matches_the_extension_manifest(self):
         # The popup prints both numbers side by side, so a drifting bridge version
         # makes the display meaningless. One number, two files.
@@ -721,30 +554,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(bridge.BRIDGE_VERSION, manifest["version"])
 
-    def test_launchers_install_the_live_view_dependency(self):
-        # aiohttp is imported lazily: when it is missing the bridge only logs
-        # "progress channel disabled", so the live view and /status vanish silently.
-        # Pin the install *list*, not a bare mention - the warning text contains the
-        # word too, so a mention-only assertion would pass on a broken launcher.
-        for name in ("Linux_Start.sh", "MacOS_Start.command"):
-            text = (Path(__file__).parent / name).read_text(encoding="utf-8")
-            self.assertIn(
-                "for module in websockets aiohttp;",
-                text,
-                f"{name} does not include aiohttp in its dependency install list",
-            )
-
-    async def test_hub_subscriber_receives_frames_live(self):
-        hub = bridge.EventHub()
-        async with hub.subscribe() as queue:
-            hub.publish("tool_start", tool="echo")
-            frame = await asyncio.wait_for(queue.get(), timeout=1)
-            self.assertEqual(frame["event"], "tool_start")
-            self.assertEqual(frame["tool"], "echo")
-
     def test_duplicate_tool_names_are_server_qualified(self):
-        first = bridge.MCPServer("roblox", {})
-        second = bridge.MCPServer("effectcraft", {})
+        first = bridge.MCPServer("vscode", {})
+        second = bridge.MCPServer("extra", {})
         first.process = SimpleNamespace(returncode=None)
         second.process = SimpleNamespace(returncode=None)
         first.ready = second.ready = True
@@ -752,15 +564,52 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         second.tools = [{"name": "get_state"}]
 
         manager = bridge.Bridge()
-        manager.servers = {"roblox": first, "effectcraft": second}
+        manager.servers = {"vscode": first, "extra": second}
         manager._rebuild_catalog()
 
         self.assertEqual(
             [tool["name"] for tool in manager._catalog],
-            ["roblox/get_state", "effectcraft/get_state"],
+            ["vscode/get_state", "extra/get_state"],
         )
-        self.assertIs(manager._resolve_tool("effectcraft/get_state")[0], second)
+        self.assertIs(manager._resolve_tool("extra/get_state")[0], second)
         self.assertIsNone(manager._resolve_tool("get_state")[0])
+
+    async def test_refresh_tools_picks_up_tools_published_after_startup(self):
+        # Regression: when start.bat launches before VS Code has a workspace open,
+        # tools/list returns [] at startup. Once a folder is opened later,
+        # refresh_tools() must pick up the advertised tools on the live server.
+        mock_late = (
+            "import json, sys\n"
+            "list_calls = 0\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if 'id' not in req:\n"
+            "        continue\n"
+            "    m = req.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        res = {'protocolVersion': req['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock', 'version': '1'}}\n"
+            "    elif m == 'tools/list':\n"
+            "        list_calls += 1\n"
+            "        res = {'tools': [] if list_calls == 1 else [{'name': 'list_dir', 'description': 'List dir', 'inputSchema': {'type': 'object', 'properties': {}}}]}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': res}), flush=True)\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mock_path = Path(temp_dir) / "mock_late.py"
+            mock_path.write_text(mock_late, encoding="utf-8")
+            server = bridge.MCPServer(
+                "vscode",
+                {"command": sys.executable, "args": [str(mock_path)], "env": {}},
+            )
+            try:
+                self.assertTrue(await server.start())
+                self.assertEqual(server.tools, [])
+                self.assertTrue(await server.refresh_tools(timeout=5))
+                self.assertEqual([t["name"] for t in server.tools], ["list_dir"])
+                self.assertFalse(await server.refresh_tools(timeout=5))
+            finally:
+                await server.stop()
 
 
 @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
@@ -781,28 +630,30 @@ class OriginGuardTests(unittest.IsolatedAsyncioTestCase):
             yield server.sockets[0].getsockname()[1]
 
     def test_origin_allowlist(self):
-        allowed = [
+        extension_id = "a" * 32
+        allowed = [f"chrome-extension://{extension_id}", f"CHROME-EXTENSION://{extension_id.upper()}"]
+        rejected = [
             None,
             "",
-            "chrome-extension://abcdefghijklmnop",
-            "CHROME-EXTENSION://ABCDEFGHIJKLMNOP",
-            "moz-extension://0f0f0f0f-1111-2222-3333-444444444444",
-            "safari-web-extension://A1B2C3D4",
-        ]
-        rejected = [
+            f"chrome-extension://{'b' * 32}",
             "https://evil.example",
             "http://127.0.0.1:17614",
             "http://localhost:3000",
+            "moz-extension://0f0f0f0f-1111-2222-3333-444444444444",
+            "safari-web-extension://A1B2C3D4",
             "null",
             "file://",
             "app://obsidian.md",
             "chrome-extension://",
             "chrome-extension:/missing-slashes",
         ]
-        for origin in allowed:
-            self.assertTrue(bridge._origin_allowed(origin), origin)
-        for origin in rejected:
-            self.assertFalse(bridge._origin_allowed(origin), origin)
+        with patch.object(bridge, "EXTENSION_ID", extension_id), patch.object(
+            bridge, "EXTENSION_ORIGIN", f"chrome-extension://{extension_id}"
+        ), patch.object(bridge, "ALLOW_ORIGINLESS", False):
+            for origin in allowed:
+                self.assertTrue(bridge._origin_allowed(origin), origin)
+            for origin in rejected:
+                self.assertFalse(bridge._origin_allowed(origin), origin)
 
     async def test_serve_bridge_rejects_a_page_origin_at_the_handshake(self):
         async with self._server() as port:
@@ -815,18 +666,24 @@ class OriginGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 403, f"{type(caught.exception).__name__}: {caught.exception}")
 
     async def test_serve_bridge_accepts_an_extension_origin(self):
-        async with self._server() as port:
-            async with bridge.websockets.connect(
-                f"ws://127.0.0.1:{port}", origin="chrome-extension://abcdefghijklmnop"
-            ) as client:
-                connected = json.loads(await client.recv())
+        extension_id = "a" * 32
+        with patch.object(bridge, "EXTENSION_ID", extension_id), patch.object(
+            bridge, "EXTENSION_ORIGIN", f"chrome-extension://{extension_id}"
+        ):
+            async with self._server() as port:
+                async with bridge.websockets.connect(
+                    f"ws://127.0.0.1:{port}", origin=f"chrome-extension://{extension_id}"
+                ) as client:
+                    connected = json.loads(await client.recv())
         self.assertEqual(connected["type"], "connected")
 
-    async def test_serve_bridge_accepts_a_client_without_an_origin(self):
+    async def test_serve_bridge_rejects_a_client_without_an_origin(self):
         async with self._server() as port:
-            async with bridge.websockets.connect(f"ws://127.0.0.1:{port}") as client:
-                connected = json.loads(await client.recv())
-        self.assertEqual(connected["type"], "connected")
+            with self.assertRaises(Exception) as caught:
+                async with bridge.websockets.connect(f"ws://127.0.0.1:{port}"):
+                    pass
+        status = getattr(getattr(caught.exception, "response", None), "status_code", None)
+        self.assertEqual(status, 403, f"{type(caught.exception).__name__}: {caught.exception}")
 
     async def test_legacy_gate_returns_a_tuple_rejection(self):
         # websockets <= 13 calls process_request(path, headers) and expects a response
@@ -836,8 +693,12 @@ class OriginGuardTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(bridge.websockets, "serve", LegacyServe), patch.object(bridge, "log"):
             gate = bridge._build_origin_gate()
-            self.assertIsNone(await gate("/", {"Origin": "chrome-extension://abc"}))
-            self.assertIsNone(await gate("/", {}))
+            extension_id = "a" * 32
+            with patch.object(bridge, "EXTENSION_ID", extension_id), patch.object(
+                bridge, "EXTENSION_ORIGIN", f"chrome-extension://{extension_id}"
+            ), patch.object(bridge, "ALLOW_ORIGINLESS", False):
+                self.assertIsNone(await gate("/", {"Origin": f"chrome-extension://{extension_id}"}))
+                self.assertEqual(await gate("/", {}), (403, [], b"Origin not allowed.\n"))
             response = await gate("/", {"Origin": "https://evil.example"})
         self.assertEqual(response, (403, [], b"Origin not allowed.\n"))
 

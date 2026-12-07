@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // providers/gemini.js - the Google Gemini (gemini.google.com) provider.
-// Exports the same ZSProvider interface as providers/deepseek.js; the core
-// (core/main.js) is provider-agnostic. To DISABLE Gemini support, simply remove
-// this file from manifest.json (and its URL from background.js PROVIDER_URLS).
+// Exports the ZSProvider interface consumed by core/main.js.
 //
 // Gemini DOM notes (validated live, 2026-06):
 //  - Angular app with SEMANTIC custom elements - far more stable than hashed
@@ -620,7 +618,7 @@ const ZSProvider = (() => {
   // a code-block, so hiding the wrapper then fails. The core anchors the chip at
   // the turn level (chipAtItemLevel), so the returned position is unused; this
   // function's real job is applying the .zs-tool-hide classes correctly.
-  const CMD_SHAPE = /"(?:command|tool)"\s*:\s*"|###\s*lua|###mcp_tool###/i;
+  const CMD_SHAPE = /"(?:command|tool)"\s*:\s*"|###mcp_tool###/i;
   function findToolBlockSpot(item /*, chip */) {
     const replies = [...item.querySelectorAll(S.reply)].filter((m) => !m.closest(S.thinking));
     let hidAny = null;
