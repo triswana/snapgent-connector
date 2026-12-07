@@ -85,6 +85,10 @@
   // a small round blue button that brings it back. Persisted so a reload keeps
   // the user's choice instead of forcing the card back.
   const HUD_HIDDEN_KEY = "zsHudHidden";
+  // Simplified flow: NO display injection into the Gemini host page. Status /
+  // errors surface via transient modals instead of injected HUD elements (bar,
+  // banners, toasts, setup card). The agent runs without painting into the chat.
+  const ZS_INJECT_VISUALS = false;
 
   // ── Background (multi-tab) sessions ─────────────────────────────────────
   // By default a session PARKS while its tab is hidden (see waitVisible): a
@@ -2304,6 +2308,9 @@
   const decorate = {
     // Core renderer. opts: {label, detail, body, category, phase, cls, whole}
     chip(item, opts) {
+      // Simplified flow: no display injection -> never paint tool chips into
+      // the host's conversation turns (status/errors go through the modal).
+      if (!ZS_INJECT_VISUALS) return null;
       const { label, detail = "", body = "", category = "tool", phase, cls, whole } = opts;
       let chip = item.querySelector(".zs-chip");
       const hasBody = !!body;
@@ -3054,7 +3061,11 @@
         <div id="zs-menu" hidden></div>
         ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider may be unstable" hidden>⚠ unstable</button>` : ""}
       `;
-      document.documentElement.appendChild(root);
+      // Simplified flow: NO display injection into the host page at all. The
+      // panel (bar / dot / menu / unstable) is built detached and never enters
+      // the Gemini DOM; status + errors surface via the transient modal instead.
+      // Flip ZS_INJECT_VISUALS back on to restore the painted HUD.
+      if (ZS_INJECT_VISUALS) document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
       stateEl = root.querySelector("#zs-state");
       actionBtn = root.querySelector("#zs-action");
@@ -3259,6 +3270,8 @@
     function placeSetup() {}
 
     function showSetup() {
+      // Simplified flow: no display injection -> no setup card in the host page.
+      if (!ZS_INJECT_VISUALS) { if (setupCard) setupCard.hidden = true; return; }
       if (!setupCard) buildSetup();
       if (setupCard.hidden) {
         setupCard.hidden = false;
@@ -3268,11 +3281,15 @@
     }
 
     function hideSetup() {
+      // Simplified flow: no display injection -> no setup card in the host page.
+      if (!ZS_INJECT_VISUALS) { if (setupCard) setupCard.hidden = true; return; }
       if (setupCard) setupCard.hidden = true;
       cancelAnimationFrame(setupRaf);
     }
 
     function refreshSetup(bridgeConnected) {
+      // Simplified flow: never surface the bridge onboarding card in the host.
+      if (!ZS_INJECT_VISUALS) { if (setupCard) setupCard.hidden = true; return; }
       if (setupSeen || bridgeConnected) { hideSetup(); return; }
       // Bridge is down, but if the user is just READING an existing
       // conversation with no snapgentV3 session (the "No agent here" state),
@@ -3287,6 +3304,10 @@
     // The single source of truth for the bar's content.
     function renderBar() {
       if (!bar) return;
+      // Simplified flow: nothing is painted into the host page, so the bar has
+      // nothing to render - just keep it out of the way (it is never mounted
+      // anyway when ZS_INJECT_VISUALS is off).
+      if (!ZS_INJECT_VISUALS) { try { bar.style.display = "none"; } catch {} return; }
       let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false;
       if (A.staleExtension) {
         toneClass = "warn"; warn = true;
@@ -3295,7 +3316,7 @@
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `Starting…`;
-        label = "Starting…"; kind = "starting"; disabled = true;
+        label = "Starting…"; kind = ""; disabled = true;
       } else if (A.started) {
         const server = (A.bridge.servers || []).find((item) => item.id === "vscode");
         const tools = activeTools().length || (server && server.tools) || 0;
@@ -3322,11 +3343,15 @@
                 ? `Checking <b>VS Code workspace</b>…`
                 : `Open a <b>folder in VS Code</b>`
               : `<b>VS Code unavailable</b>`;
-          label = `▶︎ Start`; kind = "start"; disabled = true;
+          // No Start button in the fresh-chat states any more: the auto-start
+          // gate (maybeAutoStart) launches the session once the bridge +
+          // VS Code workspace are ready. The user never clicks Start; the agent
+          // takes over automatically on a fresh chat.
+          label = ""; kind = ""; disabled = true;
         } else {
           toneClass = "standby";
           msg = `Ready.`;
-          label = `▶︎ Start`; kind = "start";
+          label = ""; kind = ""; disabled = false;
         }
       } else {
         toneClass = "noagent";
@@ -3430,6 +3455,10 @@
       // N tools" in the same pass and never contradicts the banner.
       A.staleExtension = true;
       renderBar();
+      if (!ZS_INJECT_VISUALS) {
+        showModal("warn", "Snapgent", "snapgentV3 was updated. Reload this page to continue.");
+        return;
+      }
       if (bridgeBannerEl) { bridgeBannerEl.remove(); bridgeBannerEl = null; }
       if (root.querySelector(".zs-banner.zs-stale")) return;
       const b = document.createElement("div");
@@ -3448,6 +3477,7 @@
         if (bridgeBannerEl) { bridgeBannerEl.remove(); bridgeBannerEl = null; }
         return;
       }
+      if (!ZS_INJECT_VISUALS) { showModal("warn", "Snapgent", "Bridge stopped. Run start.bat and keep the selected target app open."); return; }
       if (bridgeBannerEl) return; // already shown
       const b = document.createElement("div");
       b.className = "zs-banner limit";
@@ -3501,7 +3531,7 @@
       if (A.started || !P.isFreshChat()) return;
       if (!nudged) {
         nudged = true;
-        toast(`Click “▶︎ Start” to begin.`);
+        toast(`Starting your agent…`);
       }
       if (!actionBtn) return;
       actionBtn.classList.add("zs-flash");
@@ -3608,8 +3638,20 @@
     }
 
     function placeBar() {
-      barRaf = requestAnimationFrame(placeBar);
       if (!bar) return;
+      // Simplified flow: with display injection disabled, park the status panel
+      // OUT of the host page entirely (no floating card, no dot, no menu, no
+      // unstable pill) and stop the positioning loop. Status / errors reach the
+      // user through the transient modal instead of any painted HUD element.
+      if (!ZS_INJECT_VISUALS) {
+        bar.style.display = "none";
+        clearAnchorPad();
+        if (menuEl) menuEl.hidden = true;
+        if (dotBtn) dotBtn.hidden = true;
+        if (unstableEl) unstableEl.hidden = true;
+        return;
+      }
+      barRaf = requestAnimationFrame(placeBar);
 
       // Self-heal: a SPA navigation or a full re-render on the host (seen on Arena
       // when the message frame jumps/teleports to the bottom) can detach our whole
@@ -3736,7 +3778,22 @@
 
     // Called by the core's sweep + after state changes: refresh the bar content.
     // (Positioning runs continuously in placeBar; this only updates what's shown.)
-    function updateStartGate() { renderBar(); }
+    // Auto-start gate (replaces the manual "▶ Start" button): once a FRESH chat
+    // is READY (bridge + VS Code workspace verified) and nothing is running or
+    // started, launch the bootstrap automatically. Simplified flow:
+    //   ext active + bridge active -> snapgent web -> auto prompting -> user input
+    //   ext / bridge inactive       -> normal gemini web -> user input
+    let autoStartArmed = false;
+    function maybeAutoStart() {
+      if (A.starting || A.running || A.started) { autoStartArmed = false; return; }
+      const fresh = P.isFreshChat() || P.chatIsEmpty();
+      if (!fresh) { autoStartArmed = false; return; }
+      if (!bridgeOk || !workspaceReady) { autoStartArmed = false; return; }
+      if (autoStartArmed) return;
+      autoStartArmed = true;
+      startSession();
+    }
+    function updateStartGate() { renderBar(); maybeAutoStart(); }
 
     // Masks the input box while the extension types/sends, so the copied text
     // and the submit aren't visible to the user.
@@ -3793,6 +3850,14 @@
     }
 
     function inputCover(on) {
+      // Simplified flow: no display injection into the host page -> never paint
+      // the composer cover ("Agent is working…"). Status surfaces via the modal.
+      if (!ZS_INJECT_VISUALS) {
+        if (cover) { try { cover.style.display = "none"; } catch {} cover.dataset.on = ""; }
+        try { if (P.getEditor && P.getEditor()) P.getEditor().classList.remove("zs-typing"); } catch {}
+        document.documentElement.classList.remove("zs-cover-on");
+        return;
+      }
       const ed = P.getEditor();
       // Scrolling up through history hides the busy cover as well: the user is
       // browsing, not watching the agent. The INTENT flag stays untouched, so
@@ -3967,7 +4032,70 @@
       place();
     }
 
+    // Transient status / error surface (simplified flow). With display injection
+    // OFF there is no painted HUD anywhere in the host page, so the few state
+    // notices that used to ride the bar / banners / toasts now surface here as a
+    // small modal overlay the user dismisses. Appended to the host <body> but
+    // styled + classed as snapgentV3's own overlay (never touching Gemini's UI).
+    let modalEl = null;
+    function showModal(kind, title, msg) {
+      try {
+        if (modalEl && modalEl.parentElement) {
+          // A newer notice supersedes an older one still open.
+          if (modalEl.dataset.zmodalKind === (kind || "info")) {
+            const txt = modalEl.querySelector(".zs-modal-txt");
+            if (txt) txt.textContent = String(msg || "");
+            return modalEl;
+          }
+          modalEl.remove();
+        }
+        const ov = document.createElement("div");
+        ov.id = "zs-modal-overlay";
+        ov.setAttribute("role", "alertdialog");
+        ov.dataset.zmodalKind = kind || "info";
+        ov.style.cssText = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:2147483000;background:rgba(9,11,16,0.55);backdrop-filter:blur(2px);";
+        const card = document.createElement("div");
+        card.id = "zs-modal";
+        card.style.cssText = "width:min(92vw,480px);max-height:80vh;overflow:auto;background:#16181f;color:#e9ebf1;border:1px solid rgba(255,255,255,0.09);border-radius:14px;padding:18px 20px;box-shadow:0 18px 50px rgba(0,0,0,0.55);font:14px/1.55 inherit;";
+        const t = document.createElement("div");
+        t.className = "zs-modal-t";
+        t.style.cssText = "display:flex;gap:8px;align-items:center;margin-bottom:8px;";
+        const ti = document.createElement("span");
+        ti.className = "zs-modal-ic";
+        ti.style.cssText = "font-size:15px;line-height:1;";
+        ti.textContent = kind === "err" ? "⚠" : kind === "ok" ? "✓" : "ℹ";
+        const tt = document.createElement("div");
+        tt.className = "zs-modal-title";
+        tt.style.cssText = "font-weight:700;";
+        tt.textContent = title || "Snapgent";
+        t.appendChild(ti); t.appendChild(tt);
+        const m = document.createElement("div");
+        m.className = "zs-modal-txt";
+        m.style.cssText = "white-space:pre-wrap;opacity:0.92;";
+        m.textContent = String(msg || "");
+        const btn = document.createElement("button");
+        btn.id = "zs-modal-x";
+        btn.type = "button";
+        btn.textContent = "Close";
+        btn.style.cssText = "margin-top:14px;width:100%;padding:9px 12px;border-radius:9px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:inherit;font:inherit;cursor:pointer;";
+        btn.addEventListener("click", () => { try { ov.remove(); } catch {} modalEl = null; });
+        card.appendChild(t); card.appendChild(m); card.appendChild(btn);
+        ov.appendChild(card);
+        (document.body || document.documentElement).appendChild(ov);
+        modalEl = ov;
+        const onKey = (ev) => { if (ev && ev.key === "Escape") { try { ov.remove(); } catch {} modalEl = null; } };
+        ov.addEventListener("click", (ev) => { if (ev && ev.target === ov) { try { ov.remove(); } catch {} modalEl = null; } });
+        document.addEventListener("keydown", onKey, { once: true });
+        return ov;
+      } catch (e) {
+        try { diag("modal.failed", { e: String((e && e.message) || e) }); } catch {}
+        return null;
+      }
+    }
+
     function toast(msg) {
+      // Simplified flow: status notices surface through the modal, not a painted toast.
+      if (!ZS_INJECT_VISUALS) { showModal("info", "Snapgent", String(msg || "")); return; }
       const t = document.createElement("div");
       t.className = "zs-toast";
       t.textContent = msg;
@@ -3993,6 +4121,8 @@
     }
 
     function banner(kind, title, msg) {
+      // Simplified flow: warnings surface through the modal, not a painted banner.
+      if (!ZS_INJECT_VISUALS) { showModal(kind || "warn", title || "Snapgent", String(msg || "")); return; }
       const b = document.createElement("div");
       b.className = `zs-banner ${kind}`;
       b.innerHTML = `<div class="zs-banner-t"></div><div class="zs-banner-m"></div>
@@ -4010,6 +4140,8 @@
     // every provider and never touches the site's DOM. Only the most recent
     // capture is kept - a new one replaces the old.
     function showImages(images, toolName) {
+      // Simplified flow: no display injection -> no screenshot popup in the host.
+      if (!ZS_INJECT_VISUALS) return;
       root.querySelectorAll(".zs-shot").forEach((e) => e.remove());
       const wrap = document.createElement("div");
       wrap.className = "zs-shot";
@@ -4038,7 +4170,7 @@
     }
 
     build();
-    return { setStatus, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    return { setStatus, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, setCoverDetail, toast, banner, showImages, showModal, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   })();
 
   // ── Live token + timer, shown ONLY on a tool call's chip detail. The

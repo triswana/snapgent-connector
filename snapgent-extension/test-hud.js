@@ -79,5 +79,18 @@ ok("the placeholder comes back when the loop ends",
 ok("it also comes back while the cover is scroll-hidden",
   /if \(on && scrollSuppressed\(\)\) \{[\s\S]{0,60}cover\.style\.display = "none";[\s\S]{0,320}remove\("zs-cover-on"\)/.test(src));
 
+// ── 5. Simplified flow: NO display injection into the host page ────────────
+//      Status / errors surface via a transient modal instead of painted HUD.
+ok("display injection is OFF in the simplified flow",
+  src.includes("const ZS_INJECT_VISUALS = false;"));
+ok("the status panel is never mounted into the host when injection is off",
+  src.includes("if (ZS_INJECT_VISUALS) document.documentElement.appendChild(root);"));
+ok("the chip painter refuses to mount when injection is off",
+  src.includes("if (!ZS_INJECT_VISUALS) return null;"));
+ok("warnings surface through the modal when injection is off",
+  src.includes('if (!ZS_INJECT_VISUALS) { showModal(kind || "warn", title || "Snapgent", String(msg || "")); return; }'));
+ok("status notices surface through the modal when injection is off",
+  src.includes('if (!ZS_INJECT_VISUALS) { showModal("info", "Snapgent", String(msg || "")); return; }'));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

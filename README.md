@@ -28,7 +28,7 @@ Per Section 5(a) of the GPL-3.0 license, this fork is explicitly marked as modif
 | **AI Chat Providers** | 13 AI providers (ChatGPT, Claude, DeepSeek, Gemini, Qwen, Kimi, etc.) | **Google Gemini only** (`https://gemini.google.com/*`) |
 | **MCP Targets** | Multi-MCP selector (Roblox Studio, VS Code, EffectCraft, FigCraft, Word) | **Locked to VS Code MCP** (`vscode_mcp.py`, 28 tools) |
 | **Extra Features** | Electron desktop app (`snapgent-app`), Live View HTTP server (`aiohttp`), Skills/Antislop system, Remote Commands | **Removed** to minimize attack surface and maintenance overhead |
-| **Retained Safeguards** | Retry/replay safety (`guard.js`), origin allowlist, background-tab session toggle, HUD collapse button | **Retained** |
+| **Retained Safeguards** | Retry/replay safety (`guard.js`), origin allowlist, background-tab session toggle, HUD controls | **Retry/replay safety and origin allowlist retained; persistent host-page HUD disabled** |
 | **Stability Fix** | Starting `bridge.py` before opening a VS Code folder cached `[]` tools permanently | **Automatic `tools/list` refresh** in `bridge.py` when a VS Code folder is opened later |
 
 > Please report issues specific to this streamlined fork in this repository's issue tracker rather than upstream.
@@ -45,7 +45,7 @@ Per Section 5(a) of the GPL-3.0 license, this fork is explicitly marked as modif
 ```
 
 1. **You** open a project folder in VS Code and start a session in Gemini (`gemini.google.com`).
-2. **Extension (`core/main.js` + `providers/gemini.js`)** injects the system prompt, detects Gemini's fenced JSON commands, and masks raw tool payloads behind collapsible status chips.
+2. **Extension (`core/main.js` + `providers/gemini.js`)** injects the system prompt, detects Gemini's fenced JSON commands, and starts fresh sessions automatically when the bridge and VS Code workspace are ready. It does not mount a persistent HUD or tool chips in the Gemini page; transient modals display notices.
 3. **Service Worker (`background.js`)** maintains a resilient WebSocket connection to `ws://127.0.0.1:17613` with heartbeat checks and in-flight disconnect protection (`core/guard.js`).
 4. **Local Bridge (`bridge.py`)** validates the exact configured Chrome extension origin, deduplicates identical replay calls, and dispatches MCP JSON-RPC requests over stdio to `vscode_mcp.py`.
 5. **VS Code MCP (`vscode_mcp.py`)** resolves your active VS Code workspace folder, executes the requested tool safely within the workspace root, and returns the output back into the Gemini chat loop.
@@ -98,8 +98,8 @@ Keep the terminal window open while using the extension (you can minimize it).
 ### 4. Start a Session in Gemini
 
 1. Open [`https://gemini.google.com/app`](https://gemini.google.com/app) in Chrome and start a **new chat**.
-2. Wait for the snapgentV3 bar above Gemini's input box to show **`Ready.`** (once both `bridge.py` and an open VS Code folder are detected).
-3. Click **▶ Start**.
+2. Once both `bridge.py` and an open VS Code folder are detected, the snapgentV3 agent **starts automatically** — no Start button, status bar, or other injected UI is placed in the Gemini page (simplified flow: extension active + bridge active → snapgent web → auto prompting → user input).
+3. Status and error notices surface as a transient modal in the Gemini page instead of an injected HUD.
 4. Ask Gemini to inspect files, implement features, edit code, or run tests in your workspace.
 
 ---
@@ -132,8 +132,7 @@ Keep the terminal window open while using the extension (you can minimize it).
 
 ### Extension UI Options
 
-- **Options menu (`Gemini · VS Code ▾`)**: Shows live VS Code MCP connection status and lets you toggle **Background sessions** (allows an active loop to keep running when the Gemini tab is not focused).
-- **Hide / Restore HUD (`^` button / floating blue bolt)**: Collapses the status bar into a small floating circle outside the input area; preference is persisted in `chrome.storage.local`.
+- **Gemini page**: No persistent status bar, tool chips, setup card, or options menu is mounted. A fresh session starts automatically when the bridge and VS Code workspace are ready; transient modals display status and error notices.
 - **Toolbar Popup**: Shows bridge/extension version parity, active tool count, **Reconnect**, **Restart** (restarts `vscode_mcp.py`), and **Resume** (re-dispatches a pending command after page reload).
 
 ---
@@ -156,12 +155,12 @@ snapgent-connector/
 │   │   ├── config.js            # System prompt, feedback messages, tool categories
 │   │   ├── guard.js             # Disconnect retry safety, scroll hold, call memory, heartbeat
 │   │   ├── parser.js            # JSON & ###MCP_TOOL### command parser + cutoff salvage
-│   │   └── main.js              # Agent loop, HUD bar, collapsible chips, session state
+│   │   └── main.js              # Agent loop, automatic start, modal notices, session state
 │   ├── providers/
 │   │   └── gemini.js            # Google Gemini DOM adapter & Quill composer automation
 │   ├── background.js            # Service worker WebSocket client (ws://127.0.0.1:17613)
 │   ├── manifest.json            # Chrome MV3 manifest (scoped to gemini.google.com)
-│   ├── overlay.css              # Status bar, tool chips, cover, and light/dark styles
+│   ├── overlay.css              # HUD styles retained for the legacy renderer; not mounted in simplified flow
 │   ├── popup.html / popup.js    # Extension toolbar popup
 │   ├── icon.png                 # Extension icon
 │   └── test-*.js                # Node.js smoke tests
@@ -205,9 +204,9 @@ python -m unittest test_vscode_mcp.py test_bridge.py
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Bar says **`Run start.bat`** | Local bridge is not running | Launch `start.bat` and keep the terminal window open |
-| Bar says **`Open a folder in VS Code`** | VS Code has no workspace folder open | Open a project folder in VS Code (or set `ZS_WORKSPACE`); status updates automatically |
-| Banner says **`Reload page`** | Extension was reloaded/updated in `chrome://extensions` while tab stayed open | Press `F5` on the Gemini tab |
+| Modal says **`Bridge stopped`** | Local bridge is not running | Launch `start.bat` and keep the terminal window open |
+| Agent does not start automatically | The bridge or VS Code workspace is not ready | Launch `start.bat`, open a folder in VS Code (or set `ZS_WORKSPACE`), then start a fresh Gemini chat |
+| Modal says **`snapgentV3 was updated`** | Extension was reloaded/updated in `chrome://extensions` while tab stayed open | Press `F5` on the Gemini tab |
 | `start.bat` reports Python missing | Python 3.9+ not installed or only Windows Store alias exists | Install Python 3.9+ from python.org and enable **Add Python to PATH** |
 | Gemini stops emitting JSON tool blocks in a very long chat | Gemini model context drift | Remind Gemini to output fenced JSON commands, or start a fresh chat |
 | Popup shows `bridge old` | An older `bridge.py` version is still running | Close the `start.bat` terminal, run `start.bat` again, then reload the extension |
