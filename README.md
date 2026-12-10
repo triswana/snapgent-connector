@@ -4,7 +4,7 @@
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-FACC15?style=flat-square&labelColor=111111)](snapgent-extension/manifest.json)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-FACC15?style=flat-square&labelColor=111111)](#requirements)
 [![Target: Gemini + VS Code](https://img.shields.io/badge/Target-Gemini%20%E2%86%92%20VS%20Code-FACC15?style=flat-square&labelColor=111111)](#how-it-works)
-[![Upstream: snapgent-connector v3.9.14](https://img.shields.io/badge/Upstream-herdodp%2Fsnapgent--connector%20v3.9.14-374151?style=flat-square&labelColor=111111)](https://github.com/herdodp/snapgent-connector)
+[![Upstream: snapgent-connector v3.9.17](https://img.shields.io/badge/Upstream-herdodp%2Fsnapgent--connector%20v3.9.17-374151?style=flat-square&labelColor=111111)](https://github.com/herdodp/snapgent-connector)
 
 A streamlined, Windows-only fork of [**snapgent-connector**](https://github.com/herdodp/snapgent-connector) that connects **Google Gemini** (`gemini.google.com`) in **Google Chrome** directly to your active **VS Code** workspace through a local Python WebSocket + MCP bridge.
 
@@ -14,13 +14,13 @@ Describe tasks in your Gemini web chat — the extension parses Gemini's structu
 
 ## About This Fork & Upstream Attribution
 
-This repository is a **modified derivative work** forked from [**herdodp/snapgent-connector**](https://github.com/herdodp/snapgent-connector) (upstream `v3.9.14`), created by **herdodp** and licensed under **GNU GPL v3.0 or later**.
+This repository is a **modified derivative work** forked from [**herdodp/snapgent-connector**](https://github.com/herdodp/snapgent-connector) (upstream `v3.9.17`), created by **herdodp** and licensed under **GNU GPL v3.0 or later**.
 
 Per Section 5(a) of the GPL-3.0 license, this fork is explicitly marked as modified from upstream:
 
 ### What Changed in This Fork
 
-| Area | Upstream (`snapgent-connector v3.9.14`) | This Fork (Gemini + VS Code Edition) |
+| Area | Upstream (`snapgent-connector v3.9.17`) | This Fork (Gemini + VS Code Edition) |
 |---|---|---|
 | **Operating System** | Windows, macOS, Linux | **Windows only** (`start.bat` + `setup-config.ps1`) |
 | **Runtime** | Bundled `.exe` binaries (`bridge.exe`, `vscode_mcp.exe`) + Python | **Source Python 3.9+ only** (no bundled `.exe` binaries) |
