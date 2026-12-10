@@ -229,8 +229,10 @@ async function main() {
     assert.strictEqual(wedged.provider.isGenerating(), true,
       `${source}: allows the startup grace period for a stop control`);
     wedged.advance(2100);
-    assert.strictEqual(wedged.provider.isGenerating(), false,
-      `${source}: an empty chat does not look live based on an empty stream timestamp`);
+    // When the stream is NOT readable, keep trusting the stop button (do not
+    // guess "wedged") so a real generation is never missed due to DOM mismatch.
+    assert.strictEqual(wedged.provider.isGenerating(), true,
+      `${source}: keeps trusting stop button when reply stream is not readable`);
   }
   const cores = [
     "core/main.js",

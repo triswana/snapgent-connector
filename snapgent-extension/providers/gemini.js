@@ -88,22 +88,39 @@ const ZSProvider = (() => {
     return t;
   }
 
+  // Resolve the visible answer node. Gemini usually renders it in <message-content>,
+  // but fall back to common/whole-item text so DOM shifts don't make replies unreadable.
+  function replyNode(item) {
+    if (!item) return null;
+    const md = item.querySelector(S.reply);
+    if (md && !md.closest(S.thinking)) return md;
+    const alt = item.querySelector(".markdown, .markdown-main-panel, [class*='model-response-text'], [class*='response-content']");
+    if (alt && !alt.closest(S.thinking)) return alt;
+    return null;
+  }
+
   // Non-thinking reply text only (tool blocks drafted inside the model's
   // reasoning must never be detected or executed).
   function itemText(item) {
     if (!item) return "";
     if (isAssistantItem(item)) {
-      const md = item.querySelector(S.reply);
-      return md && !md.closest(S.thinking) ? textWithout(md) : "";
+      const md = replyNode(item);
+      if (md) return textWithout(md);
+      // Fallback: read the whole turn minus thinking/chips so a DOM shift is still readable.
+      return textWithout(item, S.thinking + ", .zs-chip");
     }
     return textWithout(item);
   }
 
   function classifyText(item, excludeSel) {
     if (isAssistantItem(item)) {
-      const md = item.querySelector(S.reply);
-      if (!md || (excludeSel && md.closest(excludeSel))) return "";
-      return textWithout(md, excludeSel);
+      const md = replyNode(item);
+      const extra = excludeSel ? (S.thinking + ", " + excludeSel) : (S.thinking + ", .zs-chip");
+      if (md) {
+        if (excludeSel && md.closest(excludeSel)) return "";
+        return textWithout(md, excludeSel);
+      }
+      return textWithout(item, extra);
     }
     return textWithout(item, excludeSel);
   }
@@ -240,8 +257,11 @@ const ZSProvider = (() => {
   function streamText(item) {
     if (!item) return "";
     const think = item.querySelector(S.thinking);
-    const md = item.querySelector(S.reply);
-    return (think ? think.textContent || "" : "") + "\n" + (md ? textWithout(md, ".zs-chip") : "");
+    const md = replyNode(item);
+    const replyText = md
+      ? textWithout(md, ".zs-chip")
+      : (isAssistantItem(item) ? textWithout(item, S.thinking + ", .zs-chip") : textWithout(item, ".zs-chip"));
+    return (think ? think.textContent || "" : "") + "\n" + replyText;
   }
   const streamLen = (item) => streamText(item === undefined ? lastAssistant() : item).length;
 
@@ -272,8 +292,16 @@ const ZSProvider = (() => {
     const now = Date.now();
     if (stop) {
       if (!_stopSince) _stopSince = now;
-      const streamIsLive = !!_streamItem && _streamMax > 1 && now - _streamAt < WEDGE_MS;
-      return streamIsLive || (now - _stopSince < 2000);
+      const hasReadableStream = !!_streamItem && _streamMax > 1;
+      const recentlyGrew = hasReadableStream && (now - _streamAt < WEDGE_MS);
+      const justAppeared = now - _stopSince < 2000;
+      // Trust the stop button by default. Only treat it as wedged when we can
+      // actually read the reply stream and it has clearly frozen (Gemini keeps
+      // the stop icon on after a finished generation). If we cannot read the
+      // stream (selector/DOM mismatch), do NOT assume "not generating" after 2s
+      // or we miss real replies.
+      if (hasReadableStream && !recentlyGrew && !justAppeared) return false;
+      return true;
     }
     _stopSince = 0;
     return grewWithin(timings.GEN_IDLE_MS);
@@ -343,10 +371,13 @@ const ZSProvider = (() => {
     const item = lastAssistant();
     if (!item) return { present: false, reply: "", thinking: "", item: null };
     const think = item.querySelector(S.thinking);
-    const md = item.querySelector(S.reply);
+    const md = replyNode(item);
+    const reply = md
+      ? textWithout(md, ".zs-chip").trim()
+      : textWithout(item, S.thinking + ", .zs-chip").trim();
     return {
       present: true,
-      reply: md ? textWithout(md, ".zs-chip").trim() : "",
+      reply,
       thinking: think ? (think.textContent || "").trim() : "",
       item,
     };
