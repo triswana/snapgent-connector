@@ -131,6 +131,149 @@
     return backgroundSessions;
   }
 
+  // -- Session journal (Save session) ------------------------------------
+  // Keeps a running log of the agent's tool calls and writes it as a markdown
+  // handoff file, so another AI can continue the work if this one stops (usage
+  // limit, error, closed tab). Only for the VS Code target (this fork).
+  // The browser cannot write to disk, so the file goes through the bridge: the
+  // VS Code server's write_file. The latest sessions are also kept in
+  // chrome.storage.local as a fallback for when VS Code is not reachable.
+  const ZS_SESS_DIR = "snapgent-extension/sessions";
+  const ZS_SESS_KEY = "zsSaveSession";
+  const ZS_SESS_BACKUP_KEY = "zsSessionBackup";
+  const ZS_SESS_MAX_STEPS = 200;
+  const ZS_SESS_EVERY = 3;
+  const ZS_SESS_MS = 60000;
+  let zsSessOn = true;
+  try {
+    chrome.storage.local.get(ZS_SESS_KEY, (r) => {
+      if (r && typeof r[ZS_SESS_KEY] === "boolean") zsSessOn = r[ZS_SESS_KEY];
+    });
+  } catch {}
+  function zsSessSetOn(on) {
+    zsSessOn = !!on;
+    try { chrome.storage.local.set({ [ZS_SESS_KEY]: zsSessOn }); } catch {}
+  }
+  function zsSessTargetOk() { return selectedTargetId === "vscode"; }
+  const zsSess = { key: null, file: "", startedAt: 0, steps: [], total: 0, sinceSave: 0, lastSaveAt: 0, note: "", saving: false, queued: null, dirDone: false, warned: false };
+  function zsSessClip(v, n) {
+    const s = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+    return s.length > n ? s.slice(0, n) + " [cut]" : s;
+  }
+  function zsSessReset(key) {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+    zsSess.key = key;
+    zsSess.startedAt = d.getTime();
+    zsSess.steps = [];
+    zsSess.total = 0;
+    zsSess.sinceSave = 0;
+    zsSess.lastSaveAt = 0;
+    zsSess.note = "";
+    zsSess.dirDone = false;
+    zsSess.file = `${ZS_SESS_DIR}/${stamp}-${P.id}-${selectedTargetId}.md`;
+  }
+  function zsSessMarkdown(status) {
+    const L = [];
+    L.push("# snapgentV3 session handoff", "");
+    L.push("> Saved automatically so another AI can continue this work if the current one stops (usage limit, error, closed tab).", "");
+    L.push(`- Status: ${status}${zsSess.note ? " - " + zsSess.note : ""}`);
+    L.push(`- Saved at: ${new Date().toISOString()}`);
+    L.push(`- Started at: ${new Date(zsSess.startedAt).toISOString()}`);
+    L.push(`- AI site: ${P.displayName || P.id}`);
+    L.push(`- MCP target: ${selectedTargetId}`);
+    L.push(`- Conversation: ${location.href}`);
+    L.push(`- Tool calls so far: ${zsSess.total}${zsSess.total > zsSess.steps.length ? ` (last ${zsSess.steps.length} shown)` : ""}`, "");
+    L.push("## How to continue (for the next AI)", "");
+    L.push("1. Read the steps below to see what was already done. Do not repeat finished steps.");
+    L.push("2. Check the real state before editing (git_status / git_diff) because the last step may have been cut off.");
+    L.push("3. Continue from the last step. If the original goal is unclear, ask the user.", "");
+    L.push("## Steps", "");
+    const base = zsSess.total - zsSess.steps.length;
+    zsSess.steps.forEach((s, i) => {
+      L.push(`${base + i + 1}. [${new Date(s.at).toISOString().slice(11, 19)}] ${s.ok ? "ok" : "ERROR"} ${s.tool} ${s.args}`);
+      L.push(`   result: ${s.out}`);
+    });
+    return L.join("\n");
+  }
+  function zsSessBackup(content) {
+    try {
+      const c = String(content).slice(0, 60000);
+      const file = zsSess.file;
+      chrome.storage.local.get(ZS_SESS_BACKUP_KEY, (r) => {
+        const all = (r && r[ZS_SESS_BACKUP_KEY]) || {};
+        all[file] = { at: Date.now(), content: c };
+        const next = {};
+        Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(0, 5).forEach((k) => { next[k] = all[k]; });
+        chrome.storage.local.set({ [ZS_SESS_BACKUP_KEY]: next });
+      });
+    } catch {}
+  }
+  async function zsSessSave(status) {
+    if (!zsSessOn || !zsSessTargetOk() || !zsSess.file || !zsSess.steps.length) return;
+    if (zsSess.saving) { zsSess.queued = status; return; }
+    zsSess.saving = true;
+    zsSess.sinceSave = 0;
+    zsSess.lastSaveAt = Date.now();
+    const content = zsSessMarkdown(status);
+    zsSessBackup(content);
+    try {
+      const call = (name, args) => bg({ type: "call_tool", name, arguments: args, timeout: 15000, server: "vscode" });
+      if (!zsSess.dirDone) {
+        await call("create_directory", { path: ZS_SESS_DIR });
+        zsSess.dirDone = true;
+      }
+      const r = await call("write_file", { path: zsSess.file, content });
+      if (!r || r.ok === false) {
+        zsSess.dirDone = false;
+        diag("session.saveFail", { error: String((r && (r.error || r.kind)) || "no reply").slice(0, 120) });
+        if (!zsSess.warned) {
+          zsSess.warned = true;
+          try { ui.toast("Session not written to disk (VS Code server unreachable). A copy is kept in the browser."); } catch {}
+        }
+      } else {
+        diag("session.saved", { file: zsSess.file, steps: zsSess.steps.length, status });
+      }
+    } catch (e) {
+      diag("session.saveError", { msg: String((e && e.message) || e).slice(0, 120) });
+    } finally {
+      zsSess.saving = false;
+      const q = zsSess.queued;
+      zsSess.queued = null;
+      if (q) zsSessSave(q);
+    }
+  }
+  function zsSessRecord(call, feedback) {
+    if (!zsSessOn || !zsSessTargetOk()) return;
+    const key = P.conversationKey ? P.conversationKey() : "";
+    if (zsSess.key !== key || !zsSess.file) zsSessReset(key);
+    let argStr = "";
+    try { argStr = JSON.stringify(call.arguments || {}); } catch {}
+    const fb = String(feedback || "");
+    zsSess.total++;
+    zsSess.steps.push({
+      at: Date.now(),
+      tool: call.tool,
+      args: zsSessClip(argStr, 300),
+      ok: !fb.startsWith("ERROR"),
+      out: zsSessClip(fb.replace(/^Output of '[^']*':\n/, ""), 600),
+    });
+    if (zsSess.steps.length > ZS_SESS_MAX_STEPS) zsSess.steps.shift();
+    zsSess.sinceSave++;
+    if (zsSess.sinceSave >= ZS_SESS_EVERY || Date.now() - zsSess.lastSaveAt >= ZS_SESS_MS) zsSessSave("in progress");
+  }
+  function zsSessNote(text) { zsSess.note = zsSessClip(text, 200); }
+  function zsSessSectionHtml() {
+    const ok = zsSessTargetOk();
+    return `<section class="zs-menu-sec"><div class="zs-sec-label"><span>Session</span></div><label class="zs-mcp-row"${ok ? "" : ' title="Only available for VS Code target"'}><span class="zs-mcp-row-info"><span class="zs-mcp-row-name">Save session</span><span class="zs-mcp-row-meta">Auto-save progress to ${ZS_SESS_DIR}/ so another AI can continue if this one stops</span></span><input type="checkbox" class="zs-mcp-check" id="zs-save-session" ${zsSessOn ? "checked" : ""} ${ok ? "" : "disabled"}><span class="zs-mcp-toggle"></span></label></section>`;
+  }
+  window.addEventListener("pagehide", () => {
+    try {
+      if (zsSessOn && zsSessTargetOk() && zsSess.steps.length && zsSess.sinceSave > 0) zsSessBackup(zsSessMarkdown("page closed"));
+    } catch {}
+  });
+
   const A = {
     running: false,
     stop: false,
@@ -301,7 +444,7 @@
     A.sendToken = P.lastAssistantId ? P.lastAssistantId() : undefined;
   }
 
-  async function submitAndGetBase(text, images) {
+  async function submitAndGetBase(text, images, abortOnSendFailure = false) {
     captureSendToken();
     diag("send", { text: String(text).slice(0, 60), busy: P.isBusyNow() });
     A.injecting = true;
@@ -337,6 +480,7 @@
       // feedback to be sent several times. Send ONLY while visible.
       let tries = 0;
       let messageSent = false;
+      let sendUnconfirmed = false;
       const maxTries = Number.isInteger(P.sendRetryLimit) && P.sendRetryLimit > 0
         ? P.sendRetryLimit
         : 4;
@@ -374,12 +518,30 @@
         // The site clears the textarea as soon as the send is accepted - faster
         // and more reliable than waiting for a DOM turn count change.
         await waitFor(() => {
-          if (P.editorText().trim() === "") messageSent = true;
-          return messageSent || landed();
+          if (landed() || (abortOnSendFailure && P.reliableCounts && P.isGenerating())) {
+            messageSent = true;
+            return true;
+          }
+          if (!(abortOnSendFailure && P.reliableCounts) && P.editorText().trim() === "") {
+            messageSent = true;
+            return true;
+          }
+          return false;
         }, 3500);
         tries++;
+        if (abortOnSendFailure && P.reliableCounts &&
+            !messageSent && P.editorText().trim() === "" && !landed()) {
+          sendUnconfirmed = true;
+          break;
+        }
       }
       if (messageSent) diag("send.cleared", { tries });
+      if (sendUnconfirmed) {
+        diag("send.unconfirmed", { tries });
+        ui.banner("warn", "Start message not confirmed",
+          `${P.displayName} cleared the composer, but no new turn appeared. Check the chat before clicking Start again.`);
+        return null;
+      }
       // All retries exhausted with NO evidence the message landed (textarea never
       // cleared, no new turn). Silently returning here left the loop waiting for
       // a reply that will never come (~60s "empty" timeout) with zero explanation
@@ -388,6 +550,14 @@
       // themselves instead of watching a stuck bar.
       if (!messageSent && !landed() && !A.stop) {
         diag("send.failed", { tries });
+        if (typeof P.clearComposer === "function") {
+          try { await P.clearComposer(); } catch {}
+        }
+        if (abortOnSendFailure) {
+          ui.banner("warn", "Start message not sent",
+            `${P.displayName} did not accept the startup message. Check the composer and click Start again.`);
+          return null;
+        }
         ui.banner("warn", "Message could not be sent",
           `Send "continue" to resume.`);
       }
@@ -818,6 +988,29 @@
         // is exactly the case that is impossible to diagnose after the fact.
         diag("cmd.wrongKey", { name: wk, known: hit, catalogue: A.toolNames.size });
         if (hit) return { kind: "parse_error", reason: "toolKey", raw: r, item: d.item };
+      }
+      // Gemini sometimes falls back to its own native tool_code / default_api
+      // call syntax (e.g. `call:default_api:read_file{...}` or
+      // `default_api.read_file(...)`) instead of {"command": ..., "params": ...}.
+      // Only inspect lines that START with a native call (so prose examples like
+      // "Please call:read_file{x}" are ignored) and scan all matches on the
+      // line so an unknown tool first does not hide a real tool later on.
+      if (!/"command"\s*:/.test(r)) {
+        const nativeLineRe =
+          /^[ \t]*(?:```[^\n]*[ \t]*)?(?:call:(?:default_api:)?[A-Za-z0-9_.\/-]+\s*\{|default_api\.[A-Za-z0-9_]+\s*\()/;
+        const nativeCallRe =
+          /\bcall:(?:default_api:)?([A-Za-z0-9_.\/-]+)\s*\{|\bdefault_api\.([A-Za-z0-9_]+)\s*\(/g;
+        for (const line of r.split(/\r?\n/)) {
+          if (!nativeLineRe.test(line)) continue;
+          nativeCallRe.lastIndex = 0;
+          let m;
+          while ((m = nativeCallRe.exec(line)) !== null) {
+            const nk = m[1] || m[2];
+            const hit = knownTool(nk);
+            diag("cmd.nativeCall", { name: nk, known: hit, catalogue: A.toolNames.size });
+            if (hit) return { kind: "parse_error", reason: "nativeCall", raw: r, item: d.item };
+          }
+        }
       }
       // NOTE: a site "server busy / something went wrong" notice is deliberately
       // NOT special-cased. It falls through to kind:"text" below and simply ENDS
@@ -1318,6 +1511,7 @@
                         // Stop click that landed before this loop actually started
     A.loopKey = null; // pinned by syncSessionState once this chat has an id + content
     let truncCount = 0;
+    let zsEndStatus = "loop ended"; // status written to the session journal when the loop stops
     const MAX_TRUNC = 6;
     // Re-send the command list after this many successful tool calls. Kept high
     // so the reminder does not bloat the context too often.
@@ -1442,7 +1636,7 @@
           const failName = ZSParse.toolNameFromText(res.raw || "") || "command";
           if (res.item) {
             const detail = res.reason === "unclosed" ? "cut off"
-              : res.reason === "envelope" ? "bad format"
+              : res.reason === "envelope" || res.reason === "nativeCall" ? "bad format"
               : "bad JSON";
             decorate.toolBox(res.item, failName, "err", detail, true, "", ZS.toolCategory(failName));
           }
@@ -1573,6 +1767,10 @@
             id: P.lastAssistantId ? P.lastAssistantId() : undefined,
           };
 
+          // Session journal: log this finished call (no-op unless Save session is on
+          // and the target is VS Code).
+          try { zsSessRecord(call, feedback); } catch {}
+
           // Re-inject the command list every REMIND_TOOLS_EVERY successful calls.
           // Appended UNDER the tool result and clearly marked as a reminder, so a
           // model that has drifted from the exact command names gets re-anchored
@@ -1603,7 +1801,15 @@
     } catch (e) {
       diag("loop.error", { msg: String((e && e.message) || e) });
       ui.banner("warn", "Internal loop error", String((e && e.message) || e));
+      zsEndStatus = "stopped by error";
+      try { zsSessNote(String((e && e.message) || e)); } catch {}
     } finally {
+      // Session journal: final save when the loop ends (stop, limit, error, or done).
+      // Decided here, before A.stop is reset below.
+      try {
+        if (A.stop) zsEndStatus = "stopped by user";
+        zsSessSave(zsEndStatus);
+      } catch {}
       A.running = false;
       A.stop = false;
       // Keep the "Stopping…" state while the site's stream is still draining
@@ -2109,7 +2315,7 @@
       }
       if (!alive()) return;
       const prompt = systemPrompt();
-      const base = await submitAndGetBase(prompt);
+      const base = await submitAndGetBase(prompt, undefined, true);
       if (!alive()) return;
       // (syncSessionState pins A.startingKey to the conversation id once the chat
       // has content, and aborts this bootstrap if the user opens a new empty chat.)
@@ -3216,9 +3422,12 @@
              <input type="checkbox" class="zs-mcp-check" id="zs-bg-sessions" ${backgroundSessions ? "checked" : ""}>
              <span class="zs-mcp-toggle"></span>
            </label>
-         </section>`;
+         </section>
+         ${zsSessSectionHtml()}`;
       const bgBox = menuEl.querySelector("#zs-bg-sessions");
       if (bgBox) bgBox.addEventListener("change", () => setBackgroundSessions(bgBox.checked));
+      const sessBox = menuEl.querySelector("#zs-save-session");
+      if (sessBox) sessBox.addEventListener("change", () => zsSessSetOn(sessBox.checked));
     }
 
     // ── First-time onboarding card (bridge missing) ─────────────────────────

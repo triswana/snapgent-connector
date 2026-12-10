@@ -50,6 +50,16 @@ Per Section 5(a) of the GPL-3.0 license, this fork is explicitly marked as modif
 4. **Local Bridge (`bridge.py`)** validates the exact configured Chrome extension origin, deduplicates identical replay calls, and dispatches MCP JSON-RPC requests over stdio to `vscode_mcp.py`.
 5. **VS Code MCP (`vscode_mcp.py`)** resolves your active VS Code workspace folder, executes the requested tool safely within the workspace root, and returns the output back into the Gemini chat loop.
 
+### Simplified Interaction Mode (no host-page HUD)
+
+This fork deliberately diverges from upstream by **not mounting any persistent UI into the Gemini host page** (`gemini.google.com`).
+
+- The status bar / Start / Stop controls (`#zs-bar`), the collapsed status dot, the options menu, the onboarding card, tool chips, banners, toasts, the input cover and the screenshot popup are all gated behind the internal flag `ZS_INJECT_VISUALS` in `snapgent-extension/core/main.js` (currently `false`).
+- Because of that flag, the extension **does not mount or paint** any of those elements into the Gemini page; status and error notices instead surface through a transient modal (`#zs-modal-overlay` / `#zs-modal`).
+- The session bootstrap then runs **automatically** on a fresh chat once the bridge + VS Code workspace are ready (auto-start gate) instead of waiting for a manual **▶ Start** click.
+
+The implementation paths for the above still exist in the source (behind the flag), which is why the code remains visible in the repository — it just does not run in this fork's behavior.
+
 ---
 
 ## Requirements
